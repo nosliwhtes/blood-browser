@@ -1,0 +1,36 @@
+namespace extract
+
+test "DOM-only schemas return identical fields with and without styles" {
+    let d = page("<main><article data-id=42><a href=tea><i>Leaf</i></a></article></main>")
+    let styles = styled(mut d, "article{display:none}i{text-transform:uppercase}")
+    let root = d.find(d.root, base.atom.MAIN)
+    for source in [
+        r#"{"rows":{"selector":"article","all":true,"fields":{"id":{"attr":"data-id","type":"number"},"url":{"selector":"a","attr":"href","absolute":true},"raw":{"selector":"a","type":"html"}}}}"#
+        r#"{"outer":{"selector":":scope > article","type":"outer_html"},"missing":{"selector":"b","attr":"href"},"bad":{"selector":"[","attr":"src","all":true}}"#
+        r#"{"x":{"selector":"article","attr":"data-id","regex":"([0-9])","group":1}}"#
+    ] {
+        let spec = std.json.Value.parse(source)?
+        assert !selection_needs_style(spec)
+        assert select_value_at(d, .None, spec, root) == select_styled_at(d, .Some(styles), source, root)
+        assert select_value_at(d, .None, spec, base.NO_NODE) == "null"
+    }
+    assert select_value_at(d, .None, .Null, root) == "null"
+}
+
+test "mixed schemas keep visibility, text transforms and Markdown styling" {
+    let d = page("<main><a>tea</a><b>hidden</b></main>")
+    let styles = styled(mut d, "a{text-transform:uppercase}b{display:none}")
+    for source in [
+        r#"{"name":"a"}"#
+        r#"{"name":{"attr":"","selector":"a"}}"#
+        r#"{"price":{"selector":"a","type":"number"}}"#
+        r#"{"item":{"attr":"id","fields":{"url":{"attr":"href"},"body":{"type":"markdown"}}}}"#
+        r#"{"item":{"selector":"main","fields":{"url":{"selector":"a","attr":"href"},"details":{"fields":{"name":"b"}}}}}"#
+    ] {
+        let spec = std.json.Value.parse(source)?
+        let need_style = selection_needs_style(spec)
+        assert need_style
+        let got = select_value_at(d, if need_style { .Some(styles) } else { .None }, spec, d.root)
+        assert got == select_styled(d, .Some(styles), source)
+    }
+}

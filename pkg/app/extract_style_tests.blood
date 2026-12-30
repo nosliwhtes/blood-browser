@@ -1,0 +1,38 @@
+namespace app
+
+test "extract skips final style for raw fields and keeps styled text in mixed jobs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let job = Job {
+            what: .Extract, timings: true, scripts: false, selector: "main"
+            html: .Some("<style>b{display:none}i{text-transform:uppercase}</style><main><b id=note>hidden</b><i>tea</i></main>")
+            spec: r#"{"id":{"selector":"b","attr":"id"},"raw":{"selector":"b","type":"html"}}"#
+        }
+        let raw = render(job)
+        assert raw.ok() && std.text.from_utf8(raw.body)? == r#"{"id":"note","raw":"hidden"}"#
+        assert raw.timings.find_index({ t => t.stage == "extraction style" }).is_none()
+        job.spec = r#"{"id":{"selector":"b","attr":"id"},"missing":"b","shown":"i"}"#
+        let mixed = render(job)
+        assert mixed.ok() && std.text.from_utf8(mixed.body)? == r#"{"id":"note","missing":"","shown":"TEA"}"#
+        assert mixed.timings.find_index({ t => t.stage == "extraction style" }).is_some()
+        job.scripts = true
+        job.html = .Some("<style>i{margin-left:31px}</style><main><i id=x>tea</i></main><script>x.id=getComputedStyle(x).marginLeft</script>")
+        job.spec = r#"{"id":{"selector":"i","attr":"id"}}"#
+        assert std.text.from_utf8(render(job).body)? == r#"{"id":"31px"}"#
+        job.spec = "["
+        assert render(job).fail is .BadJob
+        job.selector = "#absent"
+        assert render(job).fail is .NoSuchElement
+    }
+}
+
+test "MCP extract reads the live schema and applies style only for rendered values" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: false, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<style>i{text-transform:uppercase}</style><main><i id=fruit>pear</i></main>", "https://example.test/")
+    let raw = std.json.Value.parse(r#"{"selector":"main","schema":{"id":{"selector":"i","attr":"id"}}}"#)?
+    let mixed = std.json.Value.parse(r#"{"selector":"main","schema":{"id":{"selector":"i","attr":"id"},"name":"i"}}"#)?
+    let before = p.host.view.style_pass
+    assert tool_read(mut p,"extract",raw)? == r#"{"id":"fruit"}"#
+    assert p.host.view.style_pass == before
+    assert tool_read(mut p,"extract",mixed)? == r#"{"id":"fruit","name":"PEAR"}"#
+}

@@ -27,10 +27,20 @@ priv struct ListSt { ordered: bool, num: i64, step: i64, mark: u8, width: u32, s
 @derive(Copy)
 priv struct DlSt { after_dt: bool = false }
 
+/// Valid for one document, style snapshot and base URL. Only these tables survive a field.
+priv struct MarkdownLookup {
+    tags: Vec<Tag> = []
+    known: Vec<ClassFlag> = []
+    base: Base = Base {}
+    /// Empty overlay links and the text carrying them, including matches outside the subtree.
+    hung: Map<u32, u32> = Map.new()
+    carried: Set<u32> = Set.new()
+    links_ready: bool = false
+}
+
 priv struct Walk {
     w: Out
-    tags: Vec<Tag>
-    known: Vec<ClassFlag>
+    lookup: MarkdownLookup
     frames: Vec<Frame> = []
     lists: Vec<ListSt> = []
     dls: Vec<DlSt> = []
@@ -43,9 +53,6 @@ priv struct Walk {
     images: bool = true
     want_links: bool = true
     prune: bool = false
-    /// Texts that carry the link of an empty `<a>` with the same name, and those links: `hang_links`.
-    hung: Map<u32, u32> = Map.new()
-    carried: Set<u32> = Set.new()
     /// Name and address of the icon links so far.
     icons: Set<str> = Set.new()
 }
@@ -57,21 +64,35 @@ pub fn markdown(doc: dom.Document, styles: Option<view css.Styles>, o: Options) 
 
 pub fn markdown_at(doc: dom.Document, styles: Option<view css.Styles>, o: Options, root: base.NodeId) -> str {
     if root.ix.to_u64() >= doc.nodes.len() { return "" }
+    let lookup = MarkdownLookup {}
+    markdown_with_lookup(doc, styles, o, root, mut lookup)
+}
+
+priv fn markdown_with_lookup(doc: dom.Document, styles: Option<view css.Styles>, o: Options, root: base.NodeId, mut lookup: MarkdownLookup) -> str {
+    if lookup.tags.is_empty() {
+        lookup.tags = tag_table(doc, styles.is_some())
+        lookup.known = class_flags(doc)
+        lookup.base = base_of(doc, o.base_url)
+    }
+    if root != doc.root && excluded(doc, styles, root, lookup.tags, lookup.known) { return "" }
+    let top = if o.main_only { main_node(doc, styles, root, lookup.tags, lookup.known) } else { root }
+    let capacity: u64 = if root == doc.root { 16_384 } else { 256 }
     let k = Walk {
-        w: Out { out: std.bytes.Bytes.with_capacity(16_384), base: base_of(doc, o.base_url), tmp: std.bytes.Bytes.new() }
-        tags: tag_table(doc, styles.is_some())
-        known: class_flags(doc)
+        w: Out { out: std.bytes.Bytes.with_capacity(capacity), tmp: std.bytes.Bytes.new() }
+        lookup: std.mem.replace(mut lookup, MarkdownLookup {})
         table: TableSt {}
         ix: NoteIndex { refs: Map.new(), defs: Map.new(), backs: Set.new() }
         abbrs: Set.new()
         images: o.images
         want_links: o.links
     }
-    if root != doc.root && excluded(doc, styles, root, k.tags, k.known) { return "" }
-    let top = if o.main_only { main_node(doc, styles, root, k.tags, k.known) } else { root }
     k.prune = o.main_only && top != root
-    if o.links { hang_links(mut k, doc, styles) }
+    if o.links && !k.lookup.links_ready {
+        hang_links(mut k, doc, styles)
+        k.lookup.links_ready = true
+    }
     walk(mut k, doc, styles, top)
+    std.mem.swap(mut lookup, mut k.lookup)
     let out = std.mem.take(mut k.w.out)
     if out.len() > 0 { out.push_byte('\n') }
     out.into_str_lossy()
@@ -96,7 +117,7 @@ priv fn walk(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, to
         if kind is .Text | .CData {
             if !k.mute {
                 let want = k.w.want.len()
-                if !k.hung.is_empty() && k.hung.lookup(at.ix) is .Some(a) { open_link(mut k, doc, base.NodeId { ix: a }, at) }
+                if !k.lookup.hung.is_empty() && k.lookup.hung.lookup(at.ix) is .Some(a) { open_link(mut k, doc, base.NodeId { ix: a }, at) }
                 write_text(mut k.w, doc.nodes[at.ix].text, k.lines)
                 pop_want(mut k.w, want)
             }
@@ -127,14 +148,14 @@ priv fn walk(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, to
 /// Begin an element. Answers false when its children aren't to be visited; then there's no `leave`.
 priv fn enter(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, mut f: Frame) -> bool {
     let n = f.node
-    let tag = tag_of(k.tags, doc.nodes[n.ix])
+    let tag = tag_of(k.lookup.tags, doc.nodes[n.ix])
     if k.prune && noise(doc, n) { return false }
     if tag is .Skip { return false }
     if tag is .Script {
         script_math(mut k, doc, n)
         return false
     }
-    let vis = shows(doc, styles, n, tag, k.known)
+    let vis = shows(doc, styles, n, tag, k.lookup.known)
     if vis is .No {
         // Formulas keep their source in a hidden element beside a picture of them.
         let m = hidden_math(doc, n)
@@ -274,7 +295,7 @@ priv fn enter(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, m
             if k.w.mid { k.w.space = true }
         }
         .Table => {
-            if k.table.on || !(k.w.flat is .No) || !is_data(doc, styles, k.tags, n, false) {
+            if k.table.on || !(k.w.flat is .No) || !is_data(doc, styles, k.lookup.tags, n, false) {
                 f.act = .Block
                 brk(mut k.w, BR_BLANK)
             } else {
@@ -311,7 +332,7 @@ priv fn enter(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, m
         .Cell => {
             // A cell that only places things and holds nothing itself, like room for an arrow, doesn't part its neighbours.
             if !k.table.on || !in_table(k) {
-                let (chars, _, laden) = cell_weight(doc, styles, k.tags, f.node)
+                let (chars, _, laden) = cell_weight(doc, styles, k.lookup.tags, f.node)
                 if chars == 0 && !laden {
                     if k.w.mid && !k.w.br { k.w.space = true }
                     return false
@@ -368,7 +389,7 @@ priv fn leave(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, f
         .Cell => {
             // A cell without a word can still say yes or no.
             if k.table.cells.len() > 0 && k.table.cells[k.table.cells.len() - 1].from == k.w.out.len() {
-                let mark = cell_mark(doc, styles, k.tags, f.node)
+                let mark = cell_mark(doc, styles, k.lookup.tags, f.node)
                 if !mark.is_empty() { write_text(mut k.w, mark, false) }
             }
             leave_cell(mut k)
@@ -485,8 +506,8 @@ priv fn enter_list(mut k: Walk, doc: dom.Document, mut f: Frame, ordered: bool) 
     let mark: u8 = if ordered { '.' } else { '-' }
     if k.w.flat is .No {
         if in_item(k.w) {
-            // Close under the item's text. A blank line that a paragraph asked for isn't needed.
-            if k.w.mid { brk(mut k.w, BR_LINE) } else if k.w.pending == BR_SOFT { k.w.pending = BR_LINE }
+            // The first marker actually written decides if this list can interrupt the paragraph.
+            if k.w.mid { brk(mut k.w, BR_SOFT) }
         } else {
             brk(mut k.w, BR_BLANK)
         }
@@ -698,7 +719,7 @@ priv fn enter_cell(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
         while c.is_some() {
             if doc.nodes[c.ix].kind is .Element {
                 if doc.nodes[c.ix].name == base.atom.BR { lines += 1; if lines >= 3 { block = true } }
-                if tag_of(k.tags, doc.nodes[c.ix]) is .Block | .P | .Heading | .Ul | .Ol | .Dl | .Pre | .Quote | .Table | .Hr { block = true }
+                if tag_of(k.lookup.tags, doc.nodes[c.ix]) is .Block | .P | .Heading | .Ul | .Ol | .Dl | .Pre | .Quote | .Table | .Hr { block = true }
             }
             c = doc.nodes[c.ix].next
         }
@@ -757,8 +778,8 @@ priv fn hang_links(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
         while c.is_some() { if doc.is_element(c, base.atom.IMG) { pictured = true }; c = doc.next_in(c, n) }
         let t = if pictured { base.NO_NODE } else { same_words(k, doc, styles, n, name) }
         if t.is_none() { continue }
-        k.hung.insert(t.ix, n.ix)
-        let _ = k.carried.insert(n.ix)
+        k.lookup.hung.insert(t.ix, n.ix)
+        let _ = k.lookup.carried.insert(n.ix)
     }
 }
 
@@ -772,7 +793,7 @@ priv fn same_words(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, 
         let at = doc.next_in(card, card)
         while at.is_some() && left != 0 {
             left -= 1
-            if doc.at(at).kind is .Text && !k.hung.contains(at.ix) {
+            if doc.at(at).kind is .Text && !k.lookup.hung.contains(at.ix) {
                 let text = doc.at(at).text.trim_view()
                 if text == name && plainly_shown(k, doc, styles, at, card) { return at }
                 if text.len() > size && has_phrase(name, text) && plainly_shown(k, doc, styles, at, card) { part = at; size = text.len() }
@@ -781,7 +802,7 @@ priv fn same_words(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, 
         }
         // "Read more: Name" or "Buy · Name" over a card with the name.
         if part.is_some() { return part }
-        if tag_of(k.tags, doc.nodes[card.ix]) is .Li || doc.atoms.text(doc.nodes[card.ix].name) is "article" | "section" | "body" { break }
+        if tag_of(k.lookup.tags, doc.nodes[card.ix]) is .Li || doc.atoms.text(doc.nodes[card.ix].name) is "article" | "section" | "body" { break }
         card = doc.nodes[card.ix].parent
     }
     base.NO_NODE
@@ -799,7 +820,7 @@ priv fn has_phrase(s: str, part: str) -> bool {
 priv fn plainly_shown(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, t: base.NodeId, card: base.NodeId) -> bool {
     let at = doc.at(t).parent
     while at.is_some() && at != card {
-        if doc.is_element(at, base.atom.A) || doc.is_element(at, base.atom.BUTTON) || !(shows(doc, styles, at, tag_of(k.tags, doc.nodes[at.ix]), k.known) is .Yes) { return false }
+        if doc.is_element(at, base.atom.A) || doc.is_element(at, base.atom.BUTTON) || !(shows(doc, styles, at, tag_of(k.lookup.tags, doc.nodes[at.ix]), k.lookup.known) is .Yes) { return false }
         at = doc.at(at).parent
     }
     true
@@ -808,7 +829,7 @@ priv fn plainly_shown(k: Walk, doc: dom.Document, styles: Option<view css.Styles
 /// What is written until `pop_want` is the label of link `n`: text `t`, which can be a part of the link's name.
 priv fn open_link(mut k: Walk, doc: dom.Document, n: base.NodeId, t: base.NodeId) {
     let buf = std.bytes.Bytes.new()
-    let kind = resolve(mut buf, k.w.base, attr_or(doc, n, base.atom.HREF))
+    let kind = resolve(mut buf, k.lookup.base, attr_or(doc, n, base.atom.HREF))
     let id = k.w.links.len().to_u32()
     let name = attr_or(doc, n, base.atom.ARIA_LABEL).trim()
     if name == doc.at(t).text.trim() { name = "" }
@@ -819,7 +840,7 @@ priv fn open_link(mut k: Walk, doc: dom.Document, n: base.NodeId, t: base.NodeId
 
 priv fn enter_link(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, mut f: Frame) -> bool {
     let n = f.node
-    if !k.carried.is_empty() && k.carried.contains(n.ix) { return false }
+    if !k.lookup.carried.is_empty() && k.lookup.carried.contains(n.ix) { return false }
     let flow = flow_of(styles, n)
     if flow is .Block {
         f.act = .Block
@@ -835,7 +856,7 @@ priv fn enter_link(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
         if k.ix.backs.contains(n.ix) { return false }
     }
     let buf = std.bytes.Bytes.new()
-    let kind = resolve(mut buf, k.w.base, href)
+    let kind = resolve(mut buf, k.lookup.base, href)
     if kind is .Inert | .Empty { return true }
     let title: view str = attr_or(doc, n, base.atom.TITLE)
     // A link that is only an icon still has a name.
@@ -844,7 +865,7 @@ priv fn enter_link(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
     while c.is_some() && bare {
         let x: view dom.Node = doc.nodes[c.ix]
         match x.kind {
-            .Element => bare = tag_of(k.tags, x) is .Svg || (tag_of(k.tags, x) is .Inline | .Em && x.first.is_none())
+            .Element => bare = tag_of(k.lookup.tags, x) is .Svg || (tag_of(k.lookup.tags, x) is .Inline | .Em && x.first.is_none())
             .Text => for b in std.bytes.of_str(x.text) { if !is_ws(b) { bare = false } }
             _ => {}
         }
@@ -852,9 +873,9 @@ priv fn enter_link(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
     }
     let sign = if styles.is_some() { sign_of(k, doc, styles, n) } else { "" }
     // Except beside a heading's own text: there it's the heading's permalink, and its name only repeats the heading.
-    if (bare || !sign.is_empty()) && kind is .Fragment && k.w.flat is .Heading && heading_has_text(k.tags, doc, n) { return false }
+    if (bare || !sign.is_empty()) && kind is .Fragment && k.w.flat is .Heading && heading_has_text(k.lookup.tags, doc, n) { return false }
     // An empty link laid over a card: what it leads to is in the card, with a link of its own.
-    if bare && sign.is_empty() && said_beside(k.tags, doc, n, href) { return false }
+    if bare && sign.is_empty() && said_beside(k.lookup.tags, doc, n, href) { return false }
     let id = k.w.links.len().to_u32()
     let own = base.own(title.trim())
     if !own.is_empty() && own == doc.text_content(n).trim() { own = "" }
@@ -918,9 +939,9 @@ priv fn sign_of(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, n: 
         let x: view dom.Node = doc.nodes[at.ix]
         if x.kind is .Text && !x.text.trim_view().is_empty() { return "" }
         if x.kind is .Element {
-            let tag = tag_of(k.tags, x)
+            let tag = tag_of(k.lookup.tags, x)
             if x.name == base.atom.IMG || tag is .Media { return "" }
-            let vis = shows(doc, styles, at, tag, k.known)
+            let vis = shows(doc, styles, at, tag, k.lookup.known)
             if tag is .Svg {
                 if vis is .Yes | .Mark { drawn = true }
                 at = doc.next_skipping(at, n)
@@ -928,7 +949,7 @@ priv fn sign_of(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, n: 
             }
             if !(vis is .Yes) {
                 let gone = at.ix.to_u64() >= st.of_node.len() || st.of_node[at.ix] == css.NO_STYLE || st.pool[st.of_node[at.ix]].display is .None || doc.has_attr(at, base.atom.HIDDEN)
-                if !gone && vis is .No && flags_of(doc, at, k.known) & CF_ICON != 0 || vis is .Mark && has_glyph(st, at) { drawn = true }
+                if !gone && vis is .No && flags_of(doc, at, k.lookup.known) & CF_ICON != 0 || vis is .Mark && has_glyph(st, at) { drawn = true }
                 else if !gone && vis is .No {
                     for w in doc.text_content(at).split_whitespace() { if spoken.len() < 120 { spoken.push(w); spoken.push(" ") } }
                 }
@@ -1125,7 +1146,7 @@ priv fn largest(set: str) -> str {
 
 priv fn put_image(mut k: Walk, doc: dom.Document, n: base.NodeId) {
     let alt: view str = attr_or(doc, n, base.atom.ALT)
-    let fl = flags_of(doc, n, k.known)
+    let fl = flags_of(doc, n, k.lookup.known)
     if fl & CF_MATH_IMG != 0 && !alt.is_empty() {
         put_tex(mut k.w, alt, fl & CF_MATH_DISPLAY != 0)
         return
@@ -1138,7 +1159,7 @@ priv fn put_image(mut k: Walk, doc: dom.Document, n: base.NodeId) {
     let src = image_src(doc, n)
     let url = std.bytes.Bytes.new()
     if !src.is_empty() {
-        let kind = resolve(mut url, k.w.base, src)
+        let kind = resolve(mut url, k.lookup.base, src)
         if kind is .Inert | .Empty { url.clear() }
     }
     if url.len() == 0 && alt.trim().is_empty() { return }
@@ -1204,7 +1225,7 @@ priv fn enter_media(mut k: Walk, doc: dom.Document, styles: Option<view css.Styl
     // Without `autoplay` a script starts it when it scrolls into view.
     if name == base.atom.VIDEO && !doc.has_attr(n, base.atom.CONTROLS) && doc.has_attr(n, base.atom.MUTED) && (doc.has_attr(n, base.atom.AUTOPLAY) || doc.has_attr(n, base.atom.LOOP)) { return false }
     let url = std.bytes.Bytes.new()
-    if !(resolve(mut url, k.w.base, src) is .Web) || src.starts_with("about:") { return false }
+    if !(resolve(mut url, k.lookup.base, src) is .Web) || src.starts_with("about:") { return false }
     let label = base.own(attr_or(doc, n, base.atom.TITLE).trim())
     if label.is_empty() { label = base.own(attr_or(doc, n, base.atom.ARIA_LABEL).trim()) }
     // A frame that says it is an advertisement isn't what somebody reads the page for.
@@ -1267,7 +1288,7 @@ priv fn code_block(k: Walk, doc: dom.Document, n: base.NodeId) -> bool {
 
 priv fn put_pre(mut k: Walk, doc: dom.Document, n: base.NodeId, styles: Option<view css.Styles>) {
     k.w.tmp.clear()
-    code_text(mut k.w.tmp, doc, k.tags, n, styles, k.known)
+    code_text(mut k.w.tmp, doc, k.lookup.tags, n, styles, k.lookup.known)
     fenced(mut k.w, language(doc, n))
 }
 

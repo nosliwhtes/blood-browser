@@ -25,7 +25,7 @@ priv fn math_block(k: Walk, doc: dom.Document, n: base.NodeId) -> bool {
     let at = n
     for _ in 0..5 {
         if at.is_none() { break }
-        if attribute(doc, at, "display") == "block" || attribute(doc, at, "display") == "true" || flags_of(doc, at, k.known) & CF_MATH_DISPLAY != 0 { return true }
+        if attribute(doc, at, "display") == "block" || attribute(doc, at, "display") == "true" || flags_of(doc, at, k.lookup.known) & CF_MATH_DISPLAY != 0 { return true }
         at = doc.nodes[at.ix].parent
     }
     false

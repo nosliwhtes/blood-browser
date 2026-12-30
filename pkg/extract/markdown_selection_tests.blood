@@ -1,0 +1,59 @@
+namespace extract
+
+test "Markdown fields keep separate output, links, abbreviations and footnotes" {
+    let d = page("""
+        <base href="/store/">
+        <article hidden>Skip this card</article>
+        <article><a href="pear" aria-label="Pear"></a><b>Pear</b><span class=gone>ripe</span></article>
+        <article><abbr title="Large">L</abbr> <a href="apple">Apple</a></article>
+        <article><abbr title="Large">L</abbr> <a href="plum">Plum</a></article>
+        <article><sup id=r><a href="#n">1</a></sup><ol><li id=n>Note <a href="#r">back</a></ol></article>
+        """)
+    let st = styled(mut d, ".gone{display:none}")
+    let items = css.query(d, d.root, css.parse_selector("article")?, false)
+    assert items.len() == 5
+    let spec = r#"{"items":{"selector":"article","all":true,"fields":{"a":{"type":"markdown"},"b":{"type":"markdown"}}}}"#
+    for use_styles in [false, true] {
+        let styles: Option<view css.Styles> = if use_styles { .Some(st) } else { .None }
+        let expected = "{\"items\":["
+        for i in 0..items.len() {
+            let s = markdown_at(d, styles, Options {}, items[i])
+            if i == 0 { assert s.is_empty() }
+            if i == 1 { assert s.contains("https://example.org/store/pear") && s.contains("ripe") != use_styles }
+            if i == 4 { assert s.contains("[^1]: Note") }
+            if i > 0 { expected.push(",") }
+            let body = std.json.encode(s)
+            expected.push("{\"a\":$body,\"b\":$body}")
+        }
+        expected.push("]}")
+        assert select_styled(d, styles, spec) == expected
+    }
+}
+
+/// Set EXTRACT_MARKDOWN_BENCH=1 to time complete selector calls on 500 linked cards.
+test "Markdown fields resolve each card's overlay link and document base" {
+    provide { std.sys.Host } {
+        let timed = std.sys.Env.var("EXTRACT_MARKDOWN_BENCH") == .Some("1")
+        let rows: u64 = if timed { 500 } else { 16 }
+        let markup = "<base href='/catalog/'><main>"
+        let expected = "{\"cards\":["
+        for i in 0..rows {
+            markup.push("<article><a href='p/$i' aria-label='Item $i'></a><p>Item $i</p></article>")
+            if i > 0 { expected.push(",") }
+            expected.push("{\"body\":\"[Item $i](https://example.org/catalog/p/$i)\\n\"}")
+        }
+        markup.push("</main>")
+        expected.push("]}")
+        let d = page(markup)
+        let spec = r#"{"cards":{"selector":"article","all":true,"fields":{"body":{"type":"markdown"}}}}"#
+        assert select(d, spec) == expected
+        if timed {
+            for _ in 0..5 {
+                let start = std.sys.Clock.now()
+                for _ in 0..5 { assert select(d, spec) == expected }
+                let ns = std.sys.Clock.now() - start
+                std.sys.Stdio.write_out("$rows cards x 5 Markdown extractions in $ns ns\n")?
+            }
+        }
+    }
+}

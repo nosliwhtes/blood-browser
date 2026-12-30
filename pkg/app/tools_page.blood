@@ -186,14 +186,15 @@ priv fn tool_read(mut p:web.Page,name:str,args:std.json.Value) -> str fails { Dr
     }
     if name == "html" { return if sel == "" { p.html() } else { p.outer_html(root) } }
     if name == "structured_data" { return extract.metadata_at(p.host.doc,root) }
+    if name == "extract" {
+        let .Some(schema) = args.get_view("schema") else { return "null" }
+        return extract_fields(mut p,schema,root,false)
+    }
     p.host.ensure_style()
     let opts = extract.Options { base_url:base_of(p) }
     if name == "links" {
         let links = extract.links_at(p.host.doc,.Some(p.host.view.styles),opts,root)
         return std.json.encode<Vec<extract.Link>>(links)
-    }
-    if name == "extract" {
-        return extract.select_styled_at(p.host.doc,.Some(p.host.view.styles),j_at(args,"schema").encode(),root)
     }
     extract.markdown_at(p.host.doc,.Some(p.host.view.styles),opts,root)
 }

@@ -1,5 +1,32 @@
 namespace extract
 
+test "nested ordered lists use the first emitted number to interrupt a paragraph" {
+    let nested = css.parse_selector("li > ol > li")?
+    for t in [
+        ("<ul><li>First part<ol start=3><li>Mix<li>Bake</ol></ul>", "- First part\n\n  3. Mix\n  4. Bake\n"),
+        ("<ol start=10><li>Outer<ol><li value=7>A<li>B</ol></ol>", "10. Outer\n\n    7. A\n    8. B\n"),
+        ("<ul><li>Outer<ol reversed><li>A<li>B</ol></ul>", "- Outer\n\n  2. A\n  1. B\n"),
+        ("<ul><li>Outer<ol><li></li><li>A<li>B</ol></ul>", "- Outer\n\n  2. A\n  3. B\n"),
+        ("<ul><li>Outer<ol start=3><li value=1>A<li>B</ol></ul>", "- Outer\n  1. A\n  2. B\n"),
+    ] {
+        let result = markdown(page(t.0), .None, Options {})
+        assert result == t.1
+        let parsed = page(md.to_html_with(result, md.Options.gfm()))
+        assert css.query(parsed, parsed.root, nested, false).len() == 2
+    }
+}
+
+test "soft list breaks preserve quote prefixes and keep interrupting markers tight" {
+    for t in [
+        ("<blockquote><ul><li>Outer<br><br><ol start=0><li>A</ol></ul></blockquote>", "> - Outer\n>\n>   0. A\n"),
+        ("<ul><li>Outer<br><br><ul><li>A</ul></ul>", "- Outer\n  - A\n"),
+        ("<ul><li>Outer<ol><li>A<li>B</ol></ul>", "- Outer\n  1. A\n  2. B\n"),
+        ("<ul><li>Outer<br><br>More</ul>", "- Outer\n\n  More\n"),
+    ] {
+        assert markdown(page(t.0), .None, Options {}) == t.1
+    }
+}
+
 test "a paragraph with emphasis and whitespace" {
     let d = dom.Document.new()
     let p = d.create_element("p")

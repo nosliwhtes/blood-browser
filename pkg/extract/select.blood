@@ -10,7 +10,30 @@ pub fn select_styled(d: dom.Document, styles: Option<view css.Styles>, spec: str
 pub fn select_styled_at(d: dom.Document, styles: Option<view css.Styles>, spec: str, root: base.NodeId) -> str {
     if root.ix >= d.nodes.len() { return "null" }
     let v = std.json.Value.parse(spec) ?? return "null"
-    if !v.is_object() { return "null" }
+    select_value_at(d, styles, v, root)
+}
+
+/// Whether a field can read rendered text or Markdown. CSS selectors themselves
+/// run on the DOM. Attribute values and serialized markup include hidden nodes.
+pub fn selection_needs_style(spec: std.json.Value) -> bool { fields_need_style(spec, 0) }
+
+priv fn fields_need_style(obj: std.json.Value, depth: u64) -> bool {
+    if depth > 24 { return false }
+    let .Object { values, .. } = obj else { return false }
+    for i in 0..values.len() {
+        let v = values.get(i)
+        if v.get_view("fields") is .Some(sub) {
+            if fields_need_style(sub, depth + 1) { return true }
+        } else if option(v, "attr").is_empty() && !(option(v, "type") is "html" | "outer_html") {
+            return true
+        }
+    }
+    false
+}
+
+/// Execute a parsed schema so callers can inspect its style requirements once.
+pub fn select_value_at(d: dom.Document, styles: Option<view css.Styles>, v: std.json.Value, root: base.NodeId) -> str {
+    if root.ix >= d.nodes.len() || !v.is_object() { return "null" }
     let out = std.bytes.Bytes.new()
     let state = Selection {}
     fields(d, styles, root, v, mut out, 0, mut state)
@@ -30,9 +53,45 @@ priv fn enabled(v: std.json.Value, key: str) -> bool {
 priv struct Selection {
     budget: u64 = 100_000
     text: TextLookup = TextLookup {}
+    markdown: MarkdownLookup = MarkdownLookup {}
     base: Option<Base> = .None
-    pattern: str = ""
-    matcher: Option<regex.Matcher> = .None
+    // Keep parsed programs, never matches. Every row has its own :scope.
+    selectors: Map<str, Option<css.SelectorList>> = Map.new()
+    patterns: Vec<(str, Option<regex.Matcher>)> = []
+    next_pattern: u64 = 0
+}
+
+/// Repeated rows also repeat malformed selectors. A failed parse is distinct
+/// from a valid selector with no matches (null vs [] for a list).
+priv fn field_hits(d: dom.Document, root: base.NodeId, move sel: str, first: bool, mut state: Selection) -> Option<Vec<base.NodeId>> {
+    if state.selectors.get_view(sel) is .Some(cached) {
+        let .Some(query) = cached else { return .None }
+        return .Some(css.query(d, root, query, first))
+    }
+    let parsed = (try css.parse_selector(sel)).ok()
+    let result: Option<Vec<base.NodeId>> = if parsed is .Some(query) { .Some(css.query(d, root, query, first)) } else { .None }
+    // Bound retained parser output even for large, one-off schemas.
+    if sel.len() <= 512 && state.selectors.len() < 32 { state.selectors.insert(move sel, move parsed) }
+    move result
+}
+
+/// Rows commonly alternate a price capture and a separate cleanup pattern.
+/// Keep at most four compiled patterns, regardless of the size of the spec.
+priv fn clean_pattern(value: str, move pattern: str, v: std.json.Value, mut state: Selection) -> Option<str> {
+    for entry in state.patterns {
+        if entry.0 == pattern {
+            let .Some(re) = entry.1 else { return .None }
+            return clean_field(value, re, v)
+        }
+    }
+    let compiled = (try regex.Matcher.compile(pattern, regex.CompileOptions {})).ok()
+    let result: Option<str> = if compiled is .Some(re) { clean_field(value, re, v) } else { .None }
+    if state.patterns.len() < 4 { state.patterns.push((move pattern, move compiled)) }
+    else {
+        state.patterns[state.next_pattern] = (move pattern, move compiled)
+        state.next_pattern = (state.next_pattern + 1) % 4
+    }
+    move result
 }
 
 priv fn fields(d: dom.Document, styles: Option<view css.Styles>, root: base.NodeId, obj: std.json.Value, mut out: std.bytes.Bytes, depth: u64, mut state: Selection) {
@@ -41,7 +100,7 @@ priv fn fields(d: dom.Document, styles: Option<view css.Styles>, root: base.Node
     out.push_byte('{')
     for i in 0..keys.len() {
         if i > 0 { out.push_byte(',') }
-        out.push_str(std.json.encode(keys.get(i)))
+        std.json.push_str(mut out, keys.get(i))
         out.push_byte(':')
         let v = values.get(i)
         let sel = v.as_str() ?? option(v, "selector")
@@ -50,7 +109,7 @@ priv fn fields(d: dom.Document, styles: Option<view css.Styles>, root: base.Node
         if state.budget > 0 {
             state.budget -= 1
             if sel == ":scope" || (sel.is_empty() && v.is_object()) { hits.push(root) }
-            else if (try css.parse_selector(sel)).ok() is .Some(q) { hits = css.query(d, root, q, !all) }
+            else if field_hits(d, root, move sel, !all, mut state) is .Some(found) { hits = move found }
             else { out.push_str("null"); continue }
         }
         if all { out.push_byte('[') } else if hits.len() == 0 { out.push_str("null") }
@@ -122,7 +181,7 @@ priv fn field_value(d: dom.Document, styles: Option<view css.Styles>, n: base.No
     } else if kind == "html" || kind == "outer_html" {
         s = html.serialize(d, n, kind == "outer_html")
     } else if kind == "markdown" {
-        s = markdown_at(d, styles, Options {}, n)
+        s = markdown_with_lookup(d, styles, Options {}, n, mut state.markdown)
     } else if kind == "text" || kind == "number" || kind.is_empty() {
         let node: view dom.Node = d.nodes[n.ix]
         if node.kind is .Element && node.name == base.atom.TITLE {
@@ -133,13 +192,7 @@ priv fn field_value(d: dom.Document, styles: Option<view css.Styles>, n: base.No
     } else { return "null" }
     let pattern = option(v, "regex")
     if !pattern.is_empty() {
-        // One entry also covers repeated subfields without retaining every pattern in the spec.
-        if state.pattern != pattern {
-            state.matcher = (try regex.Matcher.compile(pattern, regex.CompileOptions {})).ok()
-            state.pattern = move pattern
-        }
-        let .Some(re) = state.matcher else { return "null" }
-        s = clean_field(s, re, v) ?? return "null"
+        s = clean_pattern(s, move pattern, v, mut state) ?? return "null"
     }
     if kind == "number" {
         let value = s.trim()

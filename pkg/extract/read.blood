@@ -32,7 +32,8 @@ priv struct Reader {
     at: base.NodeId
     slot: base.NodeId = base.NO_NODE
     prune: bool = false
-    /// A sign was left out here.
+    /// Only text extraction needs a gap where a sign was left out.
+    track_gaps: bool = false
     mark: bool = false
 }
 
@@ -63,7 +64,7 @@ priv fn read_event(mut r: Reader, d: dom.Document, st: Option<view css.Styles>, 
             if r.prune && noise(d, n) { continue }
             if e.tag is .Dialog && st.is_none() && !d.has_attr(n, base.atom.OPEN) { continue }
             let v = shows(d, st, n, e.tag, known)
-            if v is .Mark && !d.text_content(n).trim().is_empty() { r.mark = true }
+            if r.track_gaps && !r.mark && v is .Mark && !d.text_content(n).trim_view().is_empty() { r.mark = true }
             if v is .No | .Mark { continue }
             e.mute = v is .Invisible
         } else if !(x.kind is .Document | .Fragment) { continue }
@@ -107,7 +108,13 @@ priv fn plain_run(mut p: Plain, s: [u8], ws: css.WhiteSpace) {
         } else {
             flush_plain(mut p)
             let a = i
-            while i < s.len() && !is_ws(s[i]) { i += 1 }
+            // Keep ordinary prose in a single byte run. Only the leading,
+            // trailing or collapsible white space needs a separate step.
+            while i < s.len() {
+                if !is_ws(s[i]) { i += 1; continue }
+                if s[i] == ' ' && i + 1 < s.len() && !is_ws(s[i + 1]) { i += 2; continue }
+                break
+            }
             p.bytes.push_bytes(s[a..i])
         }
     }
@@ -120,7 +127,7 @@ priv fn collapse(s: str) -> str {
 }
 
 priv fn visible_text(d: dom.Document, st: Option<view css.Styles>, top: base.NodeId, tags: [Tag], known: [ClassFlag], prune: bool, alt: bool) -> str {
-    let r = Reader { at: top, prune }
+    let r = Reader { at: top, prune, track_gaps: true }
     let p = Plain { bytes: std.bytes.Bytes.new() }
     let modes: Vec<(css.WhiteSpace, css.TextTransform)> = [(.Normal, .None)]
     while read_event(mut r, d, st, tags, known) is .Some(e) {
@@ -202,6 +209,28 @@ pub fn links(d: dom.Document, st: Option<view css.Styles>, o: Options) -> Vec<Li
     links_at(d, st, o, d.root)
 }
 
+/// For a visible anchor containing only a text node, the final label collapses
+/// white space in every CSS mode. Its only other text rule is case conversion.
+priv fn link_label(d: dom.Document, st: Option<view css.Styles>, n: base.NodeId, tags: [Tag], known: [ClassFlag]) -> str {
+    let node: view dom.Node = d.nodes[n.ix]
+    let child = node.first
+    if node.shadow.is_none() && child.is_some() && child == node.last && d.nodes[child.ix].kind is .Text | .CData {
+        let raw: view str = d.nodes[child.ix].text
+        if st is .Some(styles) && n.ix < styles.of_node.len() {
+            let ix = styles.of_node[n.ix]
+            if ix != css.NO_STYLE {
+                match styles.texts[styles.pool[ix].text].transform {
+                    .Uppercase => return collapse(std.text.upper(raw))
+                    .Lowercase => return collapse(std.text.lower(raw))
+                    _ => {}
+                }
+            }
+        }
+        return collapse(raw)
+    }
+    collapse(visible_text(d, st, n, tags, known, false, true))
+}
+
 pub fn links_at(d: dom.Document, st: Option<view css.Styles>, o: Options, root: base.NodeId) -> Vec<Link> {
     if root.ix >= d.nodes.len() { return [] }
     let tags = tag_table(d, st.is_some())
@@ -211,6 +240,10 @@ pub fn links_at(d: dom.Document, st: Option<view css.Styles>, o: Options, root: 
     let r = Reader { at: top, prune: top != root }
     let b = base_of(d, o.base_url)
     let page = parse_base(d.url)
+    // resolve() has already normalized the scheme, host and port. The final
+    // slash makes this an authority comparison, including on lookalike hosts.
+    let origin = if page.ok { "${page.scheme}://${page.host}/" }
+        else if b.ok { "${b.scheme}://${b.host}/" } else { "" }
     let seen: Set<str> = Set.new()
     let out: Vec<Link> = []
     while read_event(mut r, d, st, tags, known) is .Some(e) {
@@ -218,13 +251,12 @@ pub fn links_at(d: dom.Document, st: Option<view css.Styles>, o: Options, root: 
         let n = e.n
         if !(e.tag is .A) && d.nodes[n.ix].name != base.atom.AREA { continue }
         let href: view str = attr_or(d, n, base.atom.HREF)
-        let buf = std.bytes.Bytes.new()
+        let buf = std.bytes.Bytes.with_capacity(std.num.min(href.len() + 32, 4096))
         if resolve(mut buf, b, href) is .Inert | .Empty { continue }
         let url = buf.into_str_lossy()
-        if !seen.insert(url.clone()) { continue }
-        let dest = parse_base(url)
-        let internal = dest.ok && (if page.ok { page.host == dest.host && page.scheme == dest.scheme } else { b.host == dest.host && b.scheme == dest.scheme })
-        let label = collapse(visible_text(d, st, n, tags, known, false, true))
+        if !seen.insert_str_view(url) { continue }
+        let internal = !origin.is_empty() && url.starts_with(origin)
+        let label = link_label(d, st, n, tags, known)
         for a in [base.atom.ALT, base.atom.ARIA_LABEL, base.atom.TITLE] {
             if label.is_empty() { label = collapse(attr_or(d, n, a)) }
         }

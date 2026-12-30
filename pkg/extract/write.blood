@@ -49,7 +49,7 @@ priv struct Pre {
 /// What a break may be. Bigger wins.
 priv const BR_NONE: u8 = 0
 priv const BR_LINE: u8 = 1
-/// A blank line, unless a list follows inside the same item.
+/// A blank line, unless a list can interrupt the paragraph inside the same item.
 priv const BR_SOFT: u8 = 2
 priv const BR_BLANK: u8 = 3
 
@@ -61,7 +61,6 @@ priv const MAX_BOXES: u64 = 32
 
 priv struct Out {
     out: std.bytes.Bytes
-    base: Base
     want: Vec<Want> = []
     open: Vec<Open> = []
     goal: Vec<Want> = []
@@ -248,11 +247,20 @@ priv fn push_rest_prefix(mut out: std.bytes.Bytes, b: Pre) {
     if b.kind is .Quote { out.push_str("> ") } else { push_spaces(mut out, b.width) }
 }
 
+/// CommonMark 5.2 only allows an ordered list starting at 1 to interrupt a paragraph.
+/// Wait for the first emitted prefix so li[value], reversed lists and empty items all count.
+priv fn needs_blank_line(w: Out) -> bool {
+    if w.pending != BR_SOFT { return w.pending == BR_BLANK }
+    if w.min_depth == 0 || w.min_depth >= w.boxes.len() { return true }
+    let first = w.boxes[w.min_depth]
+    !(first.kind is .Item) || (first.ordered && first.num != 1)
+}
+
 /// Make the pending break and write the new line's prefixes.
 priv fn begin_line(mut w: Out) {
     if w.any {
         w.out.push_byte('\n')
-        if w.pending >= BR_SOFT {
+        if needs_blank_line(w) {
             let at = w.out.len()
             for i in 0..w.min_depth { push_rest_prefix(mut w.out, w.boxes[i]) }
             let n = w.out.len()

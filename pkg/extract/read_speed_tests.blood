@@ -1,0 +1,109 @@
+namespace extract
+
+test "link labels collapse plain text and retain styled case, fallbacks and nested markup" {
+    let d = page("""
+        <a class=up href=a>  Tea   and
+        milk </a><a class=low href=b>CAFÉ au LAIT</a>
+        <a href=c title="  Coffee  cup ">   </a>
+        <a href=d><span>Read</span> <b hidden>omit</b><img alt=" more"></a>
+        <a href=e hidden>Hidden</a><a href=a>Duplicate</a>
+        """)
+    let s = styled(mut d, ".up{text-transform:uppercase;white-space:pre}.low{text-transform:lowercase;white-space:pre-line}")
+    let raw = links(d, .None, Options {})
+    let visible = links(d, .Some(s), Options {})
+    assert raw.len() == 4 && visible.len() == 4
+    assert raw[0].text == "Tea and milk" && visible[0].text == "TEA AND MILK"
+    assert raw[1].text == "CAFÉ au LAIT" && visible[1].text == "café au lait"
+    assert visible[2].text == "Coffee cup" && visible[3].text == "Read more"
+}
+
+test "link origins end at an authority boundary and default to the supplied base" {
+    let d = page("""
+        <a href="#part">Here</a><a href="//EXAMPLE.org:0443/p">Page</a>
+        <a href="https://example.org.evil.test/p">Longer host</a>
+        <a href="https://example.org:4430/p">Other port</a>
+        <a href="http://example.org/p">Other protocol</a>
+        <a href="https://example.org@elsewhere.test/p">Login</a>
+        <a href="mailto:me@example.org">Mail</a>
+        """)
+    let got = links(d, .None, Options {})
+    assert got.len() == 7
+    for i in 0..got.len() { assert got[i].internal == (i < 2) }
+    d.url = "about:blank"
+    assert !links(d, .None, Options {})[0].internal
+    assert links(d, .None, Options { base_url: "https://example.org/" })[0].internal
+}
+
+test "ordinary spaces stay intact at run boundaries and pre-line breaks survive" {
+    let d = page("<p> a single  space <i> in\ta</i> sentence\r\n with café 🍵 </p><p class=pre> tea and  coffee\n\n next line </p>")
+    let s = styled(mut d, ".pre{white-space:pre-line}")
+    assert text(d, .Some(s), Options {}) == "a single space in a sentence with café 🍵\n\ntea and coffee\n\nnext line"
+}
+
+/// Set EXTRACT_READ_BENCH=1 for release timings after parsing and styling.
+test "catalog links skip overlays and hidden duplicates without losing row order" {
+    provide { std.sys.Host } {
+        let timed = std.sys.Env.var("EXTRACT_READ_BENCH") == .Some("1")
+        let rows: u64 = if timed { 5000 } else { 16 }
+        for rich in [false, true] {
+            let body = "<main><ul>"
+            for i in 0..rows {
+                let label = if rich { "<span>Product $i</span> <small>details</small><b hidden>omit</b>" } else { "Product $i details" }
+                body.push("<li><a rel=next href='/products/$i?sort=popular#info'>$label</a>")
+                if i % 3 == 0 { body.push("<a href='/products/$i?sort=popular#info' class=overlay>Duplicate</a>") }
+                if i % 8 == 0 { body.push("<div hidden><a href='/hidden/$i'>Skip</a></div>") }
+                body.push("</li>")
+            }
+            body.push("</ul></main>")
+            let d = page(body)
+            let styles = styled(mut d, "small { color: blue }")
+            let reference = links(d, .Some(styles), Options {})
+            assert reference.len() == rows
+            for i in 0..rows {
+                assert reference[i].text == "Product $i details" && reference[i].url == "https://example.org/products/$i?sort=popular#info"
+                assert reference[i].internal && reference[i].rel == "next"
+            }
+            if timed {
+                for _ in 0..5 {
+                    let start = std.sys.Clock.now()
+                    for _ in 0..5 {
+                        let got = links(d, .Some(styles), Options {})
+                        assert got.len() == rows && got[rows-1].text == reference[rows-1].text
+                    }
+                    let ns = std.sys.Clock.now() - start
+                    std.sys.Stdio.write_out("$rows links x 5, nested labels=$rich, $ns ns\n")?
+                }
+            }
+        }
+    }
+}
+
+test "article prose preserves whitespace across inline markup" {
+    provide { std.sys.Host } {
+        let timed = std.sys.Env.var("EXTRACT_READ_BENCH") == .Some("1")
+        let rows: u64 = if timed { 1000 } else { 2 }
+        let body = "<article>"
+        let expected = ""
+        let line = "Tea grows in the mountains and along river valleys. Fresh leaves are delicate and need careful handling. "
+        for i in 0..rows {
+            body.push("<p>Item $i. ")
+            if i != 0 { expected.push("\n\n") }
+            expected.push("Item $i. ")
+            for _ in 0..10 { body.push(line); expected.push(line) }
+            body.push("<span aria-hidden=true>•</span>\n   Sold on <b>the   market</b> today.</p>")
+            expected.push("Sold on THE MARKET today.")
+        }
+        body.push("</article>")
+        let d = page(body)
+        let styles = styled(mut d, "b { text-transform: uppercase; }")
+        assert text(d, .Some(styles), Options {}) == expected
+        if timed {
+            for _ in 0..5 {
+                let start = std.sys.Clock.now()
+                for _ in 0..5 { assert text(d, .Some(styles), Options {}) == expected }
+                let ns = std.sys.Clock.now() - start
+                std.sys.Stdio.write_out("${expected.len()} prose bytes x 5, $ns ns\n")?
+            }
+        }
+    }
+}

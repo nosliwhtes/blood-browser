@@ -1,0 +1,42 @@
+namespace extract
+
+test "reused selectors keep the first, all, missing and invalid cases distinct" {
+    let d = page("<section><i>1</i><i>2</i></section><section><i>3</i></section>")
+    let spec = r#"{"data":{"selector":"section","all":true,"fields":{"one":"i","many":{"selector":"i","all":true},"empty":{"selector":"b","all":true},"bad":{"selector":"[","all":true}}}}"#
+    assert select(d, spec) == r#"{"data":[{"one":"1","many":["1","2"],"empty":[],"bad":null},{"one":"3","many":["3"],"empty":[],"bad":null}]}"#
+}
+
+test "pattern eviction preserves capture and replacement settings" {
+    let d = page("<p>AB12</p>")
+    let spec = r#"{"a":{"selector":"p","regex":"([A-Z]+)([0-9]+)","group":1},"b":{"selector":"p","regex":"([A-Z]+)([0-9]+)","group":2},"c":{"selector":"p","regex":"["},"d":{"selector":"p","regex":"A"},"e":{"selector":"p","regex":"B"},"f":{"selector":"p","regex":"12"},"g":{"selector":"p","regex":"([A-Z]+)([0-9]+)","replace":"$2-$1"},"h":{"selector":"p","regex":"["}}"#
+    assert select(d, spec) == r#"{"a":"AB","b":"12","c":null,"d":"A","e":"B","f":"12","g":"12-AB","h":null}"#
+}
+
+/// Exercise repeated queries with different scopes and alternating matchers.
+/// Opt in to timing the public API, including the spec parse on each call.
+test "nested catalog extraction preserves every field and row in order" {
+    provide { std.sys.Host } {
+        let timed = std.sys.Env.var("EXTRACT_CATALOG_BENCH") == .Some("1")
+        let rows: u64 = if timed { 1000 } else { 32 }
+        let markup = "<main>"
+        let expected = "{\"items\":["
+        for i in 0..rows {
+            markup.push("<article><a href='p/$i'>Tea $i</a><span class=cost>USD $i</span><b>sku-$i</b></article>")
+            if i > 0 { expected.push(",") }
+            expected.push("{\"title\":\"Tea $i\",\"url\":\"https://example.org/a/p/$i\",\"cost\":$i,\"sku\":\"$i\",\"bad\":null}")
+        }
+        markup.push("</main>")
+        expected.push("]}")
+        let d = page(markup)
+        let spec = r#"{"items":{"selector":"main > article","all":true,"fields":{"title":"a","url":{"selector":"a","attr":"href","absolute":true},"cost":{"selector":".cost","regex":"USD ([0-9]+)","group":1,"type":"number"},"sku":{"selector":"b","regex":"^sku-","replace":""},"bad":"["}}}"#
+        assert select(d, spec) == expected
+        if timed {
+            for _ in 0..5 {
+                let start = std.sys.Clock.now()
+                for _ in 0..5 { assert select(d, spec) == expected }
+                let ns = std.sys.Clock.now() - start
+                std.sys.Stdio.write_out("$rows rows x 5 extractions in $ns ns\n")?
+            }
+        }
+    }
+}

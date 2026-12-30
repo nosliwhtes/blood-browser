@@ -250,19 +250,21 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp
             let root = if job.selector.is_empty() { page.host.doc.root } else { page.find(job.selector)? }
             text_output("application/json", extract.metadata_at(page.host.doc, root))
         }
-        .Markdown | .Text | .Links | .Extract | .Tables => {
+        .Extract => {
+            let root = if job.selector.is_empty() { page.host.doc.root } else { page.find(job.selector)? }
+            let spec = std.json.Value.parse(job.spec) ?? .Null
+            let data = extract_fields(mut page, spec, root, job.timings)
+            if data == "null" { fail web.LoadError { kind: .BadSelector, message: "spec must be a JSON object" } }
+            text_output("application/json", data)
+        }
+        .Markdown | .Text | .Links | .Tables => {
             let start = std.perf.now_ns()
             page.host.ensure_style()
             if job.timings { page.host.clock.add("extraction style", (std.perf.now_ns() - start) / 1000) }
             page.host.clock.start()
             let o = extract.Options { base_url: base_of(page), main_only: job.main_only, links: job.links, images: job.images }
             let root = if job.selector.is_empty() { page.host.doc.root } else { page.find(job.selector)? }
-            if what is .Extract {
-                let data = extract.select_styled_at(page.host.doc, .Some(page.host.view.styles), job.spec, root)
-                if data == "null" { fail web.LoadError { kind: .BadSelector, message: "spec must be a JSON object" } }
-                page.host.clock.mark("extract")
-                text_output("application/json", data)
-            } else if what is .Tables {
+            if what is .Tables {
                 let data = extract.tables_at(page.host.doc, .Some(page.host.view.styles), if job.csv { .Csv } else { .Json }, root)
                 page.host.clock.mark("tables")
                 text_output(if job.csv { "text/csv; charset=utf-8" } else { "application/json" }, data)
@@ -289,6 +291,21 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp
         .Render => bundle(mut page, job, until)?
         .Pdf => print_page(mut page,job,until)
     }
+}
+
+/// Defer the output's style pass until a field actually needs it. Scripts
+/// and waits have already run with their ordinary resource and style policy.
+priv fn extract_fields(mut page: web.Page, spec: std.json.Value, root: base.NodeId, timings: bool) -> str {
+    let styled = extract.selection_needs_style(spec)
+    if styled {
+        let start = std.perf.now_ns()
+        page.host.ensure_style()
+        if timings { page.host.clock.add("extraction style", (std.perf.now_ns() - start) / 1000) }
+    }
+    if timings { page.host.clock.start() }
+    let data = extract.select_value_at(page.host.doc, if styled { .Some(page.host.view.styles) } else { .None }, spec, root)
+    if timings { page.host.clock.mark("extract") }
+    move data
 }
 
 priv fn left(until: u64) -> u64 {
