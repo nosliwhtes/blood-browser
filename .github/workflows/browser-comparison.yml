@@ -65,4 +65,4 @@ jobs:
       - name: Compare output bytes and median elapsed times
         run: |
           chmod +x out/{upstream,fork}/blood-browser
-          out/cli-bench out/upstream/blood-browser out/fork/blood-browser
+          timeout 180 out/cli-bench out/upstream/blood-browser out/fork/blood-browser

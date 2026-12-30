@@ -36,7 +36,8 @@ priv fn fixtures() -> Vec<Case> {
 priv fn run(path: str, example: Case) -> Option<(u64,Vec<u8>)> needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let cmd = std.sys.command(path)
     for arg in example.args { std.sys.arg(mut cmd,arg) }
-    std.sys.timeout(mut cmd,30_000_000_000)
+    // Put a timeout around the whole harness. With a per-child timeout,
+    // Blood 0.0.21 polls for exit and can add 10 ms to a 2 ms invocation.
     let start = std.sys.Clock.now()
     let result = std.sys.run_bytes(cmd,8_388_608)?
     let elapsed = std.sys.Clock.now() - start

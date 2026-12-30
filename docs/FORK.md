@@ -47,15 +47,16 @@ mkdir -p out
 blood build app.main -o out/blood-browser
 node tests/smoke/smoke.mjs out/blood-browser --js
 blood build cli_bench.main -o out/cli-bench
-out/cli-bench ../browser-upstream/out/blood-browser out/blood-browser
+timeout 180 out/cli-bench ../browser-upstream/out/blood-browser out/blood-browser
 ```
 
 The [Blood harness](../bench/cli/main.blood) builds HTML in memory and starts
 a fresh process for each command. It warms each executable once and alternates
 the order for 11 timed pairs. Each row reports the median wall time including
 startup and output transfer. Every stdout byte must agree, including PNG
-bytes. A failed process, timeout, empty or truncated output, or any mismatch
-fails the run. The inputs use local HTML, so network latency is outside the
+bytes. A failed process, empty or truncated output, or any mismatch
+fails the run. The outer timeout avoids adding a polling delay to short
+commands. The inputs use local HTML, so network latency is outside the
 measurement.
 
 ## Individual operations
