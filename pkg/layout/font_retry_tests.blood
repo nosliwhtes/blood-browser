@@ -1,0 +1,46 @@
+namespace layout
+
+test "first layout defers only until the system font is available or fails" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/corpus/assets/web.ttf")?
+        let p = page()
+        p.s.texts[0].families = ["LabWeb"]
+        let block = add(mut p,0,style(.Block))
+        let _ = words(mut p,block,"A wrapped line of text with a system font.")
+        let opts = Options { viewport:base.Size { w:120.0,h:200.0 }, retain:true }
+        for failed in [false,true] {
+            let db = fonts.FontDb.new()
+            let other = fonts.FontDb.new()
+            db.index_file("lab.ttf",bytes.len(),0,bytes)
+            other.index_file("lab.ttf",bytes.len(),0,bytes)
+            let full = run(p.doc,p.s,mut other,p.images,opts)
+            assert run_until_fonts(p.doc,p.s,mut db,p.images,opts).is_none()
+            assert db.missing() == ["lab.ttf"]
+            assert other.missing() == ["lab.ttf"]
+            db.add_file("lab.ttf",if failed { [] } else { bytes.clone() })
+            other.add_file("lab.ttf",if failed { [] } else { bytes.clone() })
+            full.relayout(p.doc,p.s,mut other,p.images,opts)
+            let final_tree = run(p.doc,p.s,mut db,p.images,opts)
+            assert !db.has_pending_system_fonts()
+            assert final_tree.has_inputs() && !final_tree.runs.is_empty()
+            assert final_tree.matches_layout(full)
+        }
+    }
+}
+
+test "a web font alone keeps the complete fallback layout and its request" {
+    let db = fonts.FontDb.new()
+    let web = db.declare_web(fonts.WebFace { family:"WebPending" })
+    let p = page()
+    p.s.texts[0].families = ["WebPending"]
+    let block = add(mut p,0,style(.Block))
+    let _ = words(mut p,block,"Fallback")
+    let opts = Options { viewport:base.Size { w:300.0,h:200.0 } }
+    let trial = run_until_fonts(p.doc,p.s,mut db,p.images,opts)
+    assert trial.is_some()
+    assert db.wanted_web() == [web]
+    if move trial is .Some(tree) {
+        assert !tree.runs.is_empty()
+        assert tree.matches_layout(run(p.doc,p.s,mut db,p.images,opts))
+    }
+}
