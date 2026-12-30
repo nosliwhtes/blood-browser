@@ -12,6 +12,20 @@ pub fn run_inside(doc: dom.Document, parent: base.NodeId, styles: css.Styles, mu
 }
 
 priv fn solve_tree(doc: dom.Document, parent: base.NodeId, styles: css.Styles, mut db: fonts.FontDb, replaced: Map<u32, Replaced>, o: Options, move previous: Vec<Tree>,local:bool,only:base.NodeId = base.NO_NODE) -> Tree {
+    let (c,root) = prepare_tree(doc,parent,styles,mut db,replaced,o,move previous,local,only)
+    finish_tree(move c,root,styles,mut db,replaced)
+}
+
+/// For a fresh layout whose caller will retry after loading missing system
+/// fonts. Shaping discovers the requests. Leave them intact, without solving
+/// constraints or publishing a tree that the caller would immediately discard.
+pub fn run_until_fonts(doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, replaced: Map<u32, Replaced>, o: Options) -> Option<Tree> {
+    let (c,root) = prepare_tree(doc,doc.root,styles,mut db,replaced,o,[],false,base.NO_NODE)
+    if db.has_pending_system_fonts() { return .None }
+    .Some(finish_tree(move c,root,styles,mut db,replaced))
+}
+
+priv fn prepare_tree(doc: dom.Document, parent: base.NodeId, styles: css.Styles, mut db: fonts.FontDb, replaced: Map<u32, Replaced>, o: Options, move previous: Vec<Tree>,local:bool,only:base.NodeId) -> (Ctx,u32) {
     let v = base.Size { w: fmax(sane(o.viewport.w),0.0), h: fmax(sane(o.viewport.h),0.0) }
     let n = doc.nodes.len()
     // Allow room for anonymous wrappers and markers without doubling
@@ -85,6 +99,11 @@ priv fn solve_tree(doc: dom.Document, parent: base.NodeId, styles: css.Styles, m
     }
     c.gen_texts = std.mem.take(mut builder.texts)
     previous.clear()
+    (move c,root)
+}
+
+priv fn finish_tree(move c:Ctx,root:u32,styles:css.Styles,mut db:fonts.FontDb,replaced:Map<u32,Replaced>) -> Tree {
+    let v = c.t.viewport
     metric_sizes(mut c,styles)
     ch_sizes(mut c,styles)
     // A normal-flow block, inline box or text node never needs to
@@ -110,7 +129,7 @@ priv fn solve_tree(doc: dom.Document, parent: base.NodeId, styles: css.Styles, m
     for i in 0..c.sticky.len() { stick(mut c,c.sticky[i]) }
     if !c.t.pins.is_empty() { c.t.scroll_to(0,0.0,0.0) }
     let loans = std.mem.take(mut c.loans)
-    let retain = keep && c.t.text.len() <= 1048576 && c.items.len() <= 150000
+    let retain = c.keep && c.t.text.len() <= 1048576 && c.items.len() <= 150000
     emit_runs(mut c,mut db,retain,mut loans)
     if retain { save_inputs(mut c,move loans,db.version,move shared) }
     move c.t

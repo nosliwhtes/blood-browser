@@ -52,7 +52,9 @@ test "an indexed file is asked for once a face needs it" {
     assert db.metrics(f, 10.0).ascent == 9.0
     assert db.shape("A", f, ShapeOptions { size: 10.0 }).width == 5.0
     assert db.has_pending_fonts()
+    assert db.has_pending_system_fonts()
     assert db.missing() == ["/a.ttf"]
+    assert !db.has_pending_system_fonts()
     assert !db.has_pending_fonts()
     assert db.missing().is_empty()
     db.add_file("/a.ttf", fix(FIX_SIMPLE))
@@ -76,6 +78,7 @@ test "web fonts win over installed ones, within their ranges" {
     let _ = db.select(q, 'B')
     assert db.wanted_web().is_empty()
     let before = db.select(q, 'A')
+    assert db.has_pending_fonts() && !db.has_pending_system_fonts()
     assert db.wanted_web() == [id]
     assert db.load_web(id, fix(FIX_BOLD))
     let after = db.select(q, 'A')

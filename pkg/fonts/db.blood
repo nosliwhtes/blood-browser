@@ -201,10 +201,17 @@ pub fn FontDb.kept_since(db: FontDb, f: FaceId, version: u64) -> bool {
 /// layout and loading loop. The index version alone cannot say whether
 /// shaping just selected a face whose bytes have not arrived.
 pub fn FontDb.has_pending_fonts(db: FontDb) -> bool {
-    for f in db.files { if f.wanted && !f.web { return true } }
+    if db.has_pending_system_fonts() { return true }
     for r in db.web {
         if r.scope == db.scope && r.wanted && r.entry.is_none() && !r.failed { return true }
     }
+    false
+}
+
+/// Non-consuming counterpart of missing(). Web fonts can keep using the
+/// fallback layout while loading and don't force a synchronous retry.
+pub fn FontDb.has_pending_system_fonts(db: FontDb) -> bool {
+    for f in db.files { if f.wanted && !f.web { return true } }
     false
 }
 

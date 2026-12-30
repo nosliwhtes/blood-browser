@@ -212,6 +212,15 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
                 if how.is_empty() { how = base.own(h.view.tree.refused) }
                 if again && !h.view.tree.boxes.is_empty() {
                     h.view.tree.relayout(h.doc,h.view.styles,mut h.db,sizes,opts)
+                } else if _round == 0 && pass == 0 && h.view.tree.boxes.is_empty() &&
+                    h.view.styles.containers.is_empty() && h.view.styles.size_parents.is_empty() &&
+                    !h.o.trace_layout && !h.o.check_layout {
+                    // No previous geometry or size feedback depends on this pass.
+                    // Missing system files force a retry below even if reading
+                    // fails. All subsequent rounds produce a complete tree.
+                    let trial = layout.run_until_fonts(h.doc,h.view.styles,mut h.db,sizes,opts)
+                    let .Some(tree) = move trial else { break }
+                    h.view.tree = move tree
                 } else {
                     // Neither the local reflow nor the structural cache
                     // needs this generation during the full solve.

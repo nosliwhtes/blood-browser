@@ -29,15 +29,16 @@ jobs:
       - name: Test the changed packages and browser paths
         if: matrix.target == 'tests'
         run: |
-          ~/.blood/bin/blood test pkg/css pkg/html pkg/raster pkg/extract --timeout 120
+          ~/.blood/bin/blood test pkg/css pkg/html pkg/raster pkg/extract pkg/layout pkg/fonts \
+            pkg/net/font_sample_tests.blood pkg/netio/io_tests.blood --timeout 120 --all-errors
           ~/.blood/bin/blood test pkg/app/{tools_tests,tools_fieldset_tests,tool_locator_tests,extract_style_tests}.blood \
-            pkg/engine/web/{input_wait_tests,input_mouse_tests,input_controls_tests,input_typeahead_tests,control_key_tests,url_jis_tests,url_legacy_tests}.blood \
+            pkg/engine/web/{input_wait_tests,input_mouse_tests,input_controls_tests,input_typeahead_tests,control_key_tests,url_jis_tests,url_legacy_tests,loader_tests}.blood \
             --timeout 120 --all-errors
       - name: Build the browser
         if: matrix.target != 'tests'
         run: |
           mkdir -p out
-          ~/.blood/bin/blood build app.main -o out/blood-browser
+          ~/.blood/bin/blood build app.main -o out/blood-browser --all-errors
       - uses: actions/upload-artifact@v7
         if: matrix.target != 'tests'
         with:
