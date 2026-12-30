@@ -1,0 +1,52 @@
+namespace net
+
+pub const FONT_DIRECTORY: u64 = 4096
+
+/// The I/O thread and the page derive the same gap from the first page of
+/// the file, which always remains in the sample. Preserve font offsets,
+/// including shared tables in collections. The font decoder independently
+/// checks all required tables and can request one full read.
+pub fn FileSample.font_plan(s: FileSample, prefix: [u8]) -> FileSample {
+    if !s.font_index || prefix.len() < FONT_DIRECTORY || s.size <= FONT_DIRECTORY { return s }
+    let d = prefix[0..FONT_DIRECTORY]
+    let sig = std.bytes.load_u32_be(d, 0)
+    let collection = sig == 0x74746366 // ttcf
+    let count: u64 = if collection { std.bytes.load_u32_be(d, 8).to_u64() } else { 1 }
+    if count == 0 || count > 256 { return s }
+    let spans: Vec<(u64,u64)> = []
+    let records: u64 = 0
+    for i in 0..count {
+        let at: u64 = if collection { std.bytes.load_u32_be(d, 12 + i * 4).to_u64() } else { 0 }
+        if at + 12 > d.len() { return s }
+        let kind = std.bytes.load_u32_be(d, at)
+        if !(kind is 0x00010000 | 0x4F54544F | 0x74727565) { return s }
+        let n = std.bytes.load_u16_be(d, at + 4).to_u64()
+        records += n
+        // Bound the total even when several offsets name the same directory.
+        if records > 256 || at + 12 + n * 16 > d.len() { return s }
+        for j in 0..n {
+            let r = at + 12 + j * 16
+            // head, hhea, maxp, name, cmap, OS/2, post and fvar.
+            match std.bytes.load_u32_be(d, r) {
+                0x68656164 | 0x68686561 | 0x6D617870 | 0x6E616D65 | 0x636D6170 | 0x4F532F32 | 0x706F7374 | 0x66766172 => {
+                    let start = std.bytes.load_u32_be(d, r + 8).to_u64()
+                    let end = start + std.bytes.load_u32_be(d, r + 12).to_u64()
+                    if end > s.size { return s }
+                    spans.push((start, end))
+                }
+                _ => {}
+            }
+        }
+    }
+    if spans.is_empty() { return s }
+    spans.sort_by { a, b => a.0.cmp(b.0) }
+    spans.push((s.size, s.size))
+    let cursor = FONT_DIRECTORY
+    let head = cursor
+    let gap: u64 = 0
+    for (start, end) in spans {
+        if start > cursor + gap { gap = start - cursor; head = cursor }
+        if end > cursor { cursor = end }
+    }
+    FileSample { size: s.size, head, tail: s.size - head - gap }
+}

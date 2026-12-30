@@ -1,0 +1,49 @@
+namespace net
+
+priv fn one_font_table(mut data: std.bytes.Bytes, tag: str, start: u32, size: u32) {
+    data.push_u32_be(0x00010000)
+    data.push_u16_be(1)
+    data.push_u16_be(16)
+    data.push_u32_be(0)
+    data.push_str(tag)
+    data.push_u32_be(0)
+    data.push_u32_be(start)
+    data.push_u32_be(size)
+}
+
+test "a font sample keeps table spans from every face in a collection" {
+    let s = FileSample { size: 80000, head: 80000, tail: 0, font_index: true }
+    let data = std.bytes.Bytes.new()
+    data.push_str("ttcf")
+    data.push_u32_be(0x00010000)
+    data.push_u32_be(3)
+    for offset in [24u32, 52, 80] { data.push_u32_be(offset) }
+    one_font_table(mut data, "name", 75000, 1000)
+    one_font_table(mut data, "cmap", 6000, 5000)
+    one_font_table(mut data, "cmap", 6000, 5000)
+    data.push_bytes(std.bytes.Bytes.zeroed(FONT_DIRECTORY - data.len()).view_of())
+    let plan = s.font_plan(data.view_of())
+    assert plan.head == 11000 && plan.tail == 5000
+    // The retained prefix suffices to reconstruct the original offsets.
+    data.push_bytes(std.bytes.Bytes.zeroed(plan.head + plan.tail - data.len()).view_of())
+    let roundtrip = s.font_plan(data.view_of())
+    assert roundtrip.head == plan.head && roundtrip.tail == plan.tail
+}
+
+test "a truncated directory or oversized table keeps the original read bounds" {
+    let s = FileSample { size: 90000, head: 12000, tail: 2300, font_index: true }
+    let data = std.bytes.Bytes.new()
+    one_font_table(mut data, "name", 89999, 2)
+    assert s.font_plan(data.view_of()).head == s.head
+    data.push_bytes(std.bytes.Bytes.zeroed(FONT_DIRECTORY).view_of())
+    let bad = s.font_plan(data.view_of())
+    assert bad.head == s.head && bad.tail == s.tail
+    let collection = std.bytes.Bytes.new()
+    collection.push_str("ttcf")
+    collection.push_u32_be(0x00010000)
+    collection.push_u32_be(1)
+    collection.push_u32_be(4090)
+    collection.push_bytes(std.bytes.Bytes.zeroed(FONT_DIRECTORY).view_of())
+    let short = s.font_plan(collection.view_of())
+    assert short.head == s.head && short.tail == s.tail
+}

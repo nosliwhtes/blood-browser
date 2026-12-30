@@ -13,6 +13,33 @@ test "a file sample reads both ends of the listed file" {
     }
 }
 
+test "a font sample reads the directory and metadata around the outline gap" {
+    provide { std.sys.Host } {
+        let file = std.fs_ops.TempFile.create("font-sample")?
+        defer file.remove()
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u32_be(0x00010000)
+        bytes.push_u16_be(2)
+        bytes.push_u16_be(32)
+        bytes.push_u32_be(0)
+        for (tag, start) in [("name", 40000u32), ("cmap", 5000u32)] {
+            bytes.push_str(tag)
+            bytes.push_u32_be(0)
+            bytes.push_u32_be(start)
+            bytes.push_u32_be(4)
+        }
+        bytes.push_bytes(std.bytes.Bytes.zeroed(5000 - bytes.len()).view_of())
+        bytes.push_str("head")
+        bytes.push_bytes(std.bytes.Bytes.zeroed(40000 - bytes.len()).view_of())
+        bytes.push_str("tail")
+        file.write_all(bytes.view_of())?
+        let s = FileSample { size: bytes.len(), head: bytes.len(), tail: 0, font_index: true }
+        let got = read_local_file(file.path(), .Some(s))?
+        assert got.len() == 5008 && got.view_of()[5000..] == b"headtail"
+        assert s.font_plan(got.view_of()).head == 5004
+    }
+}
+
 test "page and thread exchange a data URL then close" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let ok = with_io(net.Config {}, { move h =>

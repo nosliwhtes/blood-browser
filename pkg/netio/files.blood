@@ -9,10 +9,17 @@ priv fn read_local_file(path: str, sample: Option<FileSample>) -> std.bytes.Byte
     if !(st.kind is .File) || st.len > limit || st.len != s.size || s.head > st.len || s.tail > st.len - s.head {
         fail std.sys.io(.Invalid, path)
     }
-    let data = std.bytes.Bytes.with_capacity(s.head + s.tail)
-    let _ = std.sys.Fs.read_at(fd, 0, s.head, mut data)?
-    let _ = std.sys.Fs.read_at(fd, st.len - s.tail, s.tail, mut data)?
-    if data.len() != s.head + s.tail { fail std.sys.io(.Invalid, path) }
+    let prefix = std.bytes.Bytes.new()
+    if s.font_index && s.head >= FONT_DIRECTORY {
+        let _ = std.sys.Fs.read_at(fd, 0, FONT_DIRECTORY, mut prefix)?
+        if prefix.len() != FONT_DIRECTORY { fail std.sys.io(.Invalid, path) }
+    }
+    let plan = s.font_plan(prefix.view_of())
+    let data = std.bytes.Bytes.with_capacity(plan.head + plan.tail)
+    data.push_bytes(prefix.view_of())
+    if plan.head > prefix.len() { let _ = std.sys.Fs.read_at(fd, prefix.len(), plan.head - prefix.len(), mut data)? }
+    if plan.tail > 0 { let _ = std.sys.Fs.read_at(fd, st.len - plan.tail, plan.tail, mut data)? }
+    if data.len() != plan.head + plan.tail { fail std.sys.io(.Invalid, path) }
     move data
 }
 

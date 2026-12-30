@@ -16,6 +16,12 @@ const FONT_WAIT_NS: u64 = 5_000_000_000
 /// index and leave the large glyph data on disk until layout needs it.
 priv const FONT_HEAD: u64 = 1_048_576
 priv const FONT_TAIL: u64 = 524_288
+
+priv fn index_sample(size: u64) -> net.FileSample {
+    let head = std.num.min(size, FONT_HEAD)
+    net.FileSample { size, head, tail: std.num.min(size - head, FONT_TAIL), font_index: true }
+}
+
 @derive(Copy)
 pub struct FontRead { pub ix: u32, pub sampled: bool }
 
@@ -160,7 +166,7 @@ pub fn Host.fonts_listed(mut h: Host, move files: Vec<net.FontFile>, move watch:
     }
     for i in 0..h.font.files.len() {
         if !h.db.has_file(h.font.files[i].path) {
-            let sample = h.font.files[i].size > FONT_HEAD + FONT_TAIL
+            let sample = h.font.files[i].size > 32_768
             read_font_file(mut h, i.to_u32(), sample)
         }
     }
@@ -192,7 +198,7 @@ priv fn read_font_file(mut h: Host, ix: u32, sampled: bool = false) {
     h.loads.insert(id.raw, Pending { doc: 0, what: .FontFile(FontRead { ix, sampled }) })
     h.font.reading += 1
     let sample: Option<net.FileSample> = if sampled {
-        .Some(net.FileSample { size: h.font.files[ix].size, head: FONT_HEAD, tail: FONT_TAIL })
+        .Some(index_sample(h.font.files[ix].size))
     } else { .None }
     h.io.send(.ReadFile { id, path: h.font.files[ix].path.clone(), sample })
 }
@@ -202,7 +208,8 @@ pub fn Host.font_file_arrived(mut h: Host, read: FontRead, move bytes: Option<Ve
     let ix = read.ix
     let data = (move bytes).unwrap_or([])
     if read.sampled || h.font.phase is .Indexing {
-        let head = if read.sampled { FONT_HEAD } else { 0 }
+        let size = h.font.files[ix].size
+        let head = if read.sampled && data.len() < size { index_sample(size).font_plan(data).head } else { 0 }
         h.db.index_file(h.font.files[ix].path, h.font.files[ix].size, h.font.files[ix].mtime, data, head)
         if !h.db.has_file(h.font.files[ix].path) {
             // A table fell in the gap or the file changed since listing.

@@ -265,8 +265,9 @@ pub enum Event {
 }
 
 /// Read both ends of a file of the given size, returning the head followed by the tail.
+/// For a font index the directory can select a larger gap than these fallback bounds.
 @derive(Copy)
-pub struct FileSample { pub size: u64, pub head: u64, pub tail: u64 }
+pub struct FileSample { pub size: u64, pub head: u64, pub tail: u64, pub font_index: bool = false }
 
 @derive(Eq)
 pub struct FontFile {
