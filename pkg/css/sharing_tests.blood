@@ -346,3 +346,33 @@ test "logged style batches and detached edits preserve unrelated IDs even with r
     e.restyle(mut d,mut st)
     assert computed_text(st,h,.None,"padding") == "0px"
 }
+
+test "sibling checkpoints stay separate across sheets and expire on restyle" {
+    let d = dom.Document.new()
+    let root = d.create_element("main")
+    let h = d.create_element("h2")
+    d.append(d.root, root)
+    d.append(root,h)
+    let last = base.NO_NODE
+    for i in 0..9000 {
+        last = d.create_element("p")
+        d.append(root, last)
+    }
+    let e = Engine.new(Media {})
+    // Identical token positions, different prefix and filter. Namespaced
+    // style rules must also reach the last node, across both style passes.
+    e.set_sheets([
+        parse_sheet("h2 ~ p {width:1px} p:nth-child(even of p) {height:2px}", ""),
+        parse_sheet("h3 ~ p {width:3px} p:nth-child(even of p, h2) {height:4px}", ""),
+        parse_sheet("@namespace h url(http://www.w3.org/1999/xhtml); h|h2 ~ h|p {padding-top:5px}", "")
+    ])
+    let st = e.style_all(mut d)
+    assert computed_text(st, last, .None, "width") == "1px"
+    assert computed_text(st, last, .None, "height") == "2px"
+    assert computed_text(st, last, .None, "padding-top") == "5px"
+    d.remove(h)
+    e.restyle(mut d, mut st)
+    assert computed_text(st, last, .None, "width") == "auto"
+    assert computed_text(st, last, .None, "height") == "4px"
+    assert computed_text(st, last, .None, "padding-top") == "0px"
+}

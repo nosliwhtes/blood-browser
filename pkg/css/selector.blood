@@ -36,6 +36,8 @@ priv struct Selector {
 }
 priv struct Compound {
     comb: u8 = ' '
+    // Token of a general sibling combinator, unique within this selector list.
+    sibling_token: u32 = 0
     tag: str = ""
     foreign_tag: str = ""
     ns: str = "*"
@@ -48,6 +50,7 @@ priv struct Compound {
 priv struct Attribute { name: str, op: u8 = 0, val: str = "", fold: bool = false, explicit:bool = false }
 priv struct TestSel {
     k: u16
+    token: u32 = 0
     arg: str = ""
     ranges: Vec<str> = []
     sub: SelectorList
@@ -188,7 +191,7 @@ priv fn pseudo_sel(s: Src, mut i: u32, end: u32, d: u32, mut c: Compound, mut se
         let name = to_lower(tok_text(s, start - 1))
         if name == "-webkit-any-link" { k = kw.ANY_LINK } else if name == "-webkit-full-screen" { k = kw.FULLSCREEN }
     }
-    let t = TestSel { k, sub: SelectorList {} }
+    let t = TestSel { k, token:start - 1, sub: SelectorList {} }
     let score: u32 = 256
     if func {
         if stop <= start { return .None }
@@ -281,6 +284,7 @@ priv fn complex_sel(s: Src, start: u32, end: u32, d: u32, relative: bool) -> Opt
         if s.toks[i].ch is '>' | '+' | '~' {
             if sel.parts.is_empty() { return .None }
             c.comb = s.toks[i].ch
+            if c.comb == '~' { c.sibling_token = i }
             if c.comb != '>' { sel.contextual = true; sel.inline_deps |= 2 }
             i += 1
             skip_ws(s, mut i, end)

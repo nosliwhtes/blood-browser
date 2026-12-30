@@ -497,6 +497,8 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
         let anchor = origin
         let distance = std.u32.MAX
         if !rule.scopes.is_empty() {
+            // Scope bounds are parsed separately and have their own token numbers.
+            budget.rule = .None
             let anchored = sel.anchored
             for i in 0..rule.scopes.len() {
                 let last = i+1 == rule.scopes.len()
@@ -511,6 +513,7 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
             while element.is_some() && !(d.at(element).kind is .Element) { element = d.at(element).next }
             if element.is_some() { anchor = element }
         }
+        budget.rule = .Some((r.sheet.to_u64() << 32) | r.rule.to_u64())
         let hit = if candidate.projected { projected(d, n, tree, sheet, sel, anchor, mut budget, mut encapsulation) }
             else { right_at(d, n, sel, sel.parts.len() - 1, anchor, 0, mut budget, ordinal,true) }
         left = left.saturating_sub((given - budget.left).to_u64())

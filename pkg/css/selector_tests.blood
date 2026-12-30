@@ -221,3 +221,108 @@ test "the end of the text closes an open attribute selector" {
         assert !ok
     }
 }
+
+test "sibling queries count complete lists even beyond the quadratic work limit" {
+    let d = dom.Document.new()
+    let section = d.create_element("section")
+    let heading = d.create_element("h2")
+    d.append(d.root, section)
+    d.append(section, heading)
+    for i in 0..20000 {
+        let p = d.create_element("p")
+        d.append(section, p)
+    }
+    let cases: Vec<(str,u64)> = [
+        ("h2 ~ p", 20000), ("p:nth-child(n of p)", 20000), ("p:nth-child(odd of p)", 10000),
+        ("p:nth-last-child(3n of h2 ~ p)", 6666), ("p:nth-last-child(20 of h2 ~ p)", 1), ("p:nth-of-type(19000)", 1),
+        ("p:nth-last-of-type(2n)", 10000), ("p:nth-child(2n)", 10000),
+        (":scope > h2 ~ p ~ p", 19999), ("p:not(.missing ~ p)", 20000)
+    ]
+    for (selector, count) in cases {
+        assert query(d, section, parse_selector(selector)?, false).len() == count
+    }
+    let q = parse_selector("h2 ~ p")?
+    d.remove(heading)
+    assert query(d, section, q, false).is_empty()
+}
+
+test "sibling checkpoints agree with standalone matches across gaps and nested predicates" {
+    let d = dom.Document.new()
+    let main = d.create_element("main")
+    d.append(d.root, main)
+    let nodes: Vec<base.NodeId> = []
+    for k in 0..3 {
+        let group = d.create_element("section")
+        d.append(main, group)
+        for i in 0..80 {
+            let x = d.create_element(if (i+k) % 5 == 1 { "i" } else { "p" })
+            if i % 3 == 1 { d.set_attr(x, base.atom.CLASS, "pick") }
+            if i == 29 && k != 1 { d.set_attr(x, base.atom.ID, "marker") }
+            if i % 2 == 0 {
+                let text = d.create_text(" ")
+                d.append(group, text)
+            }
+            d.append(group, x)
+            nodes.push(x)
+        }
+    }
+    for selector in [
+        "#marker ~ *", "#marker ~ .pick ~ i", "i ~ p, #marker ~ i", ":is(p, i):nth-of-type(3n-1)",
+        "p:nth-last-child(3n+1 of i, .pick)", ":nth-last-of-type(11)", ":nth-last-child(15 of .pick)", ".pick:nth-child(-2n+43 of p)",
+        ":is(i, p):nth-last-of-type(2n)", "p:nth-child(odd of #marker ~ p)",
+        ".pick:nth-child(4n of :is(p, i)):nth-last-child(odd of .pick)",
+        "section:has(> #marker) > :not(i ~ .pick):nth-child(2n)", "p ~ i:nth-last-child(45)"
+    ] {
+        let list = parse_selector(selector)?
+        let hits = query(d, main, list, false)
+        let expected: Vec<base.NodeId> = []
+        for n in nodes { if matches(d, n, list) { expected.push(n) } }
+        assert hits == expected
+    }
+}
+
+test "an exhausted or out-of-order sibling probe cannot poison later matches" {
+    let d = dom.Document.new()
+    let parent = d.create_element("section")
+    let origin = d.create_element("h2")
+    d.append(d.root, parent)
+    d.append(parent, origin)
+    let items: Vec<base.NodeId> = []
+    for i in 0..80 {
+        let n = d.create_element("p")
+        d.append(parent, n)
+        items.push(n)
+    }
+    for selector in ["h2 ~ p", "p:nth-child(3n of p)", "p:nth-last-child(2n of p)", "p:nth-last-child(40 of p)"] {
+        let list = parse_selector(selector)?
+        let s = list.items[0]
+        let budget = Work { rule:.Some(0), left:4 }
+        let _ = right(d, items[40], s, s.parts.len()-1, parent, 0, mut budget)
+        assert budget.left == 0 && budget.siblings.is_empty()
+        let order: Vec<u64> = [40, 41, 23, 24, 24, 78, 0, 1, 37, 39, 79]
+        for i in order {
+            budget.left = EACH
+            assert right(d, items[i], s, s.parts.len()-1, parent, 0, mut budget) == matches(d, items[i], list)
+        }
+    }
+}
+
+test "an exact reverse rank only needs the tail of a long list" {
+    let d = dom.Document.new()
+    let parent = d.create_element("section")
+    d.append(d.root, parent)
+    let target = base.NO_NODE
+    for i in 0..165000 {
+        let p = d.create_element("p")
+        if i == 164980 { target = p }
+        d.append(parent,p)
+    }
+    let other = d.create_element("i")
+    d.append(parent,other)
+    let text = d.create_text(" ")
+    d.append(parent,text)
+    for selector in ["p:nth-last-child(20 of p)", "p:nth-last-of-type(20)", "p:nth-last-child(21)"] {
+        let hits = query(d, parent, parse_selector(selector)?, false)
+        assert hits.len() == 1 && hits[0] == target
+    }
+}
