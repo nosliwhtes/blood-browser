@@ -40,6 +40,7 @@ The toolchain step installs the pinned Blood compiler and fetches locked package
 ```sh
 git clone https://github.com/nosliwhtes/blood-browser.git
 cd blood-browser
+export BLOOD_TOOLCHAIN=0.0.21
 ./install.sh toolchain
 mkdir -p out
 ~/.blood/bin/blood build app.main -o out/blood-browser
