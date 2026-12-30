@@ -91,7 +91,10 @@ The initial wait, optional top-level `wait_for`, `wait_function`, and
 `delay_ms` all precede the action list. Put a wait **inside** the list if it
 depends on an earlier action. Actions do not automatically wait for unrelated
 fetches, animations or timers. `timeout_ms` (`--timeout`) bounds the job;
-the service also counts queue time.
+the service also counts queue time. Waiting for an actionable target and
+following a navigation share the remaining job time. For example, with
+`--timeout 15000`, a click can wait for a button that appears after seven
+seconds. Later steps share what remains of those 15 seconds.
 
 ## Choosing the initial wait
 

@@ -1,0 +1,53 @@
+namespace app
+
+test "MCP forms, actions and WebDriver option clicks respect disabled fieldsets" {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: true })
+    defer p.close()
+    let _ = p.set_content("""
+    <!doctype html><fieldset disabled>
+      <legend><select id=allowed><option>x<option>y</select></legend>
+      <select id=blocked><option>a<optgroup label=Group><option id=target>b</optgroup></select>
+      <input id=file type=file><input id=box type=checkbox>
+      <a id=link href="/next">Next</a>
+    </fieldset>
+    <fieldset id=group><select id=changing onfocus="group.disabled=true"><option>a<option>b</select></fieldset>
+    """, "https://forms.test/")
+    let _ = p.evaluate("var events='';for(const k of ['input','change'])document.addEventListener(k,e=>events+=e.target.id+' ')")?
+    let forms = tool_tree(mut c, mut p, "forms", .Null)?
+    assert forms.contains("id=\"blocked\" disabled")
+    assert forms.contains("value=\"b\" disabled")
+    assert forms.contains("id=\"file\" type=\"file\" disabled")
+    assert forms.contains("id=\"box\" type=\"checkbox\" checked=false disabled")
+    assert !forms.contains("id=\"allowed\" disabled")
+    assert !tool_tree(mut c, mut p, "find", std.json.Value.parse("{\"selector\":\"#link\"}")?)?.contains(" disabled")
+
+    for (name, data) in [
+        ("select", r##"{"selector":"#blocked","value":"b"}"##)
+        ("upload", r##"{"selector":"#file","filename":"a.txt","data":"aGk="}"##)
+        ("check", r##"{"selector":"#box","checked":true}"##)
+        ("select", r##"{"selector":"#changing","value":"b"}"##)
+    ] {
+        let args = std.json.Value.parse(data)?
+        let nodes = tool_nodes(c, mut p, args, true)?
+        assert nodes.len() == 1
+        let result = try tool_action(mut c, mut p, name, args, nodes[0])
+        assert result is .Err(err) && err.code == "element not interactable"
+    }
+    let options = tool_nodes(c, mut p, std.json.Value.parse("{\"selector\":\"#target\"}")?, true)?
+    assert options.len() == 1
+    assert element_input(mut c, mut p, options[0], "click", .Null)? == "null"
+    assert p.evaluate("blocked.value==='a' && file.files.length===0 && !box.checked && events===''")? == "true"
+    assert p.evaluate("group.disabled && changing.value==='a'")? == "true"
+
+    let choose = std.json.Value.parse(r##"{"selector":"#allowed","value":"y"}"##)?
+    let controls = tool_nodes(c, mut p, choose, true)?
+    assert controls.len() == 1
+    tool_action(mut c, mut p, "select", choose, controls[0])?
+    assert p.evaluate("allowed.value==='y' && events==='allowed allowed '")? == "true"
+}

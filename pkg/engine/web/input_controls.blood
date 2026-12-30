@@ -12,7 +12,7 @@ pub fn Page.select_at(mut p: Page, x: f32, y: f32, value: str) fails { LoadError
 }
 
 priv fn input_select(mut rt: js.Runtime, node: base.NodeId, value: str) -> bool {
-    if !rt.host.doc.is_element(node, base.atom.SELECT) || rt.host.doc.has_attr(node, base.atom.DISABLED) { return false }
+    if !rt.host.doc.is_element(node, base.atom.SELECT) || control_disabled(rt.host.doc, node) { return false }
     for option in select_items(rt.host.doc, node) {
         if !option_disabled(rt.host.doc, option) && HTMLOptionElement_value(rt.host.doc, option) == value {
             select_only(mut rt.host.doc, node, option)
@@ -76,10 +76,15 @@ priv fn input_upload(mut rt: js.Runtime, n: base.NodeId, move uploads: Vec<Uploa
     true
 }
 
-/// Default action of an uncancelled navigation key in a single select.
+/// Default action of an uncancelled key in a select.
 /// Move by option identity, not value (several options may share one).
 priv fn select_key(mut rt: js.Runtime, node: base.NodeId, k: KeyStroke) {
-    if k.alt || k.ctrl || k.meta || k.shift || has_html(rt.host.doc,node,"multiple") || control_disabled(rt.host.doc,node) { return }
+    if k.alt || k.ctrl || k.meta || control_disabled(rt.host.doc,node) || input_focused(rt.host) != node { return }
+    if k.character >= 32 && (k.character < 127 || k.character >= 160) {
+        select_typeahead(mut rt, node, k.character)
+        return
+    }
+    if k.shift || has_html(rt.host.doc,node,"multiple") { return }
     let forward = match k.key {
         "ArrowDown" | "ArrowRight" | "Home" => true
         "ArrowUp" | "ArrowLeft" | "End" => false

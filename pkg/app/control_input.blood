@@ -253,23 +253,38 @@ priv fn control_scroll(mut p: web.Page, a: NodeAt) {
     p.host.enter(p.top)
 }
 
-priv fn option_click(mut p: web.Page, a: NodeAt) fails { DriverError } {
+/// The option's own disabled state affects fallback selection. Its owner's
+/// disabled state additionally prevents a user from choosing it.
+priv fn option_blocked(d: dom.Document, option: base.NodeId, select: base.NodeId) -> bool {
+    web.option_disabled(d, option) || (select.is_some() && web.control_disabled(d, select))
+}
+
+priv fn option_click(mut p: web.Page, a: NodeAt, require_enabled: bool = false) fails { DriverError } {
     p.host.enter(a.doc)
-    let select = p.host.doc.at(a.node).parent
-    if select.is_some() && tag_of(p.host.doc,select) == "optgroup" { select = p.host.doc.at(select).parent }
-    if select.is_none() || tag_of(p.host.doc,select) != "select" { fail inactive() }
-    let multi = attr_of(p.host.doc,select,"multiple").is_some()
-    let disabled = web.option_disabled(p.host.doc,a.node) || attr_of(p.host.doc,select,"disabled").is_some()
+    let select = web.option_select(p.host.doc, a.node)
+    if select.is_none() { fail inactive() }
+    let disabled = option_blocked(p.host.doc, a.node, select)
     p.host.enter(p.top)
     let owner = NodeAt { doc: a.doc, node: select }
     control_scroll(mut p,owner)
     let _ = element_center(mut p,owner)?
-    if disabled { return }
+    if disabled {
+        if require_enabled { fail inactive() }
+        return
+    }
     let h = p.open_heap(a.doc) ?? fail no_window()
     let rt = h.ix
     let target = web.node_target(p.runtimes[rt].host.doc,select)
     let _ = web.fire_event(mut p.runtimes[rt],target,"mousedown",true,true,true)
     web.user_focus(mut p.runtimes[rt],select)
+    // A listener can move the option or disable its fieldset before selection.
+    let d: view dom.Document = p.runtimes[rt].host.doc
+    if !web.connected(d, select) || web.option_select(d, a.node) != select || option_blocked(d, a.node, select) {
+        p.close_heap(h)
+        if require_enabled { fail inactive() }
+        return
+    }
+    let multi = attr_of(d,select,"multiple").is_some()
     let selected = web.HTMLOptionElement_selected(p.runtimes[rt].host.doc,a.node)
     if multi || !selected {
         web.HTMLOptionElement_set_selected(mut p.runtimes[rt].host.doc,a.node,!selected)

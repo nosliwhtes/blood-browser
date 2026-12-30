@@ -1,0 +1,85 @@
+namespace web
+
+test "select typeahead: WebDriver key steps choose an option in dropdowns and list boxes" {
+    let p = input_page("""
+        <select id=one><option>apple<option>banana<option>cherry</select>
+        <select id=list size=3><option>apple<option>banana<option>cherry</select>
+        """)?
+    defer p.close()
+    let _ = p.evaluate("""
+        var seen = [];
+        for (let name of ['keydown','keypress','input','change','keyup'])
+            document.addEventListener(name, e => seen.push(e.isTrusted ? e.type : '?'));
+        """)?
+    for id in ["one", "list"] {
+        let _ = p.evaluate("seen=[]; document.getElementById('$id').focus()")?
+        let .Some(heap) = p.open_heap(0) else { assert false; return }
+        let key = Key { key: "c", text: "c", code: "KeyC", vk: 67 }
+        user_key_down(mut p.runtimes[heap.ix], key)
+        user_key_up(mut p.runtimes[heap.ix], key)
+        p.close_heap(heap)
+        assert p.evaluate("document.activeElement.value")? == "\"cherry\""
+        assert p.evaluate("seen.join(' ')")? == "\"keydown keypress input change keyup\""
+    }
+}
+
+test "select typeahead: Chrome starts after slot zero in an unselected list and includes hidden labels" {
+    let p = input_page("<select size=3><option>cat<option hidden>crow<option>camel</select>")?
+    defer p.close()
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.selectedIndex")? == "-1"
+    p.press("c")?
+    assert p.evaluate("document.activeElement.value")? == "\"crow\""
+}
+
+test "select typeahead: refine the label prefix and cycle by option identity" {
+    let p = input_page("""
+        <select id=s>
+          <option>Apple<option disabled>Cake<optgroup disabled><option>Carrot</optgroup>
+          <option value=x>Cocoa<option value=x label='&nbsp;Chéry'>Fruit
+        </select>
+        """)?
+    defer p.close()
+    let _ = p.evaluate("var sel=document.querySelector('select'), seen=''; sel.onchange=()=>seen+=sel.selectedIndex; sel.focus()")?
+    p.press("C")?
+    p.press("h")?
+    p.press("e")?
+    p.press("z")?
+    assert p.evaluate("seen")? == "\"34\""
+    let _ = p.evaluate("sel.blur(); sel.focus()")?
+    p.press("c")?
+    p.press("c")?
+    p.press("c")?
+    assert p.evaluate("seen")? == "\"34343\""
+}
+
+test "select typeahead: cancellation and modifier shortcuts leave the search untouched" {
+    let p = input_page("<select multiple><option selected>Alpha<option selected>Beta<option>Cherry</select>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var sel = document.querySelector('select');
+        sel.focus();
+        sel.addEventListener('keydown', e => e.preventDefault(), {once:true});
+        sel.addEventListener('keypress', e => e.preventDefault(), {once:true});
+        """)?
+    p.press("a")?
+    p.press("b")?
+    p.press("Alt+c")?
+    p.press("Ctrl+r")?
+    p.press("Meta+r")?
+    assert p.evaluate("sel.selectedOptions.length")? == "2"
+    p.press("Shift+c")?
+    assert p.evaluate("sel.selectedOptions.length===1 && sel.value==='Cherry'")? == "true"
+}
+
+test "select typeahead: timeout and document changes reset the prefix" {
+    let search = SelectSearch {}
+    assert select_prefix(mut search, 0, ' ', 0) == ("", false)
+    assert select_prefix(mut search, 0, 'a', 1) == ("a", true)
+    assert select_prefix(mut search, 0, 'a', 2) == ("a", true)
+    assert select_prefix(mut search, 0, 'r', 3) == ("aar", false)
+    assert select_prefix(mut search, 0, 'b', 1_000_000_004) == ("b", true)
+    assert select_prefix(mut search, 1, 's', 1_000_000_005) == ("s", true)
+    assert select_label_matches("  Éclair", "ecl")
+    assert select_label_matches("  Éclair", "ecl")
+}

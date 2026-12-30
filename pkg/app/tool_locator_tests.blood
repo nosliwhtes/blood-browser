@@ -1,0 +1,81 @@
+namespace app
+
+priv fn locator_target() -> Cdp {
+    let c = Cdp {
+        id:"target",config:CdpPageConfig {},objects:Map.new(),functions:Map.new()
+        net:NetLog {reqs:Map.new()},streams:Map.new(),cover:Coverage {used:Set.new()}
+        trace:Trace {events:std.bytes.Bytes.new(),before:Map.new()},tx:std.bytes.Bytes.new(),rng:0
+    }
+    c.frames.push(FrameRec {doc:0,id:"0123456789abcdef0123456789abcdef",loader:"fedcba9876543210fedcba9876543210"})
+    c
+}
+
+test "tool text locators match a whole visible inline run, even on first use" {
+    let c = locator_target()
+    let p = web.Page.open(net.Handle.offline()?,web.PageOptions {scripts:true,visuals:false})
+    defer p.close()
+    let _ = p.set_content("""
+        <!doctype html><p id=inline>Inline <b>Hel<i>lo</i></b> World</p>
+        <p id=hidden>Blue <b hidden>missing</b><i aria-hidden=true>secret</i>Sky</p>
+        <p>Separate</p><p>blocks</p><button id=save>Save <span>Changes</span></button>
+        ""","https://locator.test/")
+    let args = std.json.Value.parse(r#"{"text":"inline   hello world"}"#)?
+    let rows = tool_tree(mut c,mut p,"find",args)?
+    assert rows.contains("paragraph \"Inline Hello World\" id=\"inline\"")
+    let found = tool_nodes(c,mut p,args,true)?
+    assert found.len() == 1 && found[0].node == p.find("#inline")?
+    for query in ["missing","secret","separate blocks","   "] {
+        assert tool_nodes(c,mut p,std.json.Value.parse("{\"text\":${q(query)}}")?,true)?.is_empty()
+    }
+    let save = tool_nodes(c,mut p,std.json.Value.parse(r#"{"text":"Save Changes"}"#)?,true)?
+    assert save.len() == 1 && save[0].node == p.find("#save")?
+}
+
+test "tool text locators prefer the control without merging separate targets" {
+    let c = locator_target()
+    let p = web.Page.open(net.Handle.offline()?,web.PageOptions {scripts:true,visuals:false})
+    defer p.close()
+    let _ = p.set_content("""
+        <!doctype html><button id=login onclick="document.title='clicked'"><span id=word>Sign in</span></button>
+        <label><b>Name</b> <input id=user></label><label for=city>City</label><input id=city>
+        <button id=a><span>Repeat</span></button><button id=b><span>Repeat</span></button>
+        ""","https://locator.test/")
+    let args = std.json.Value.parse(r#"{"text":"Sign in"}"#)?
+    let nodes = tool_nodes(c,mut p,args,true)?
+    assert nodes.len() == 1 && nodes[0].node == p.find("#login")?
+    let rows = tool_tree(mut c,mut p,"find",args)?
+    assert rows.contains("button \"Sign in\"") && !rows.contains("generic")
+    tool_action(mut c,mut p,"click",args,nodes[0])?
+    assert p.title() == "clicked"
+    let span = tool_nodes(c,mut p,std.json.Value.parse(r#"{"selector":"span","text":"Sign in"}"#)?,true)?
+    assert span.len() == 1 && span[0].node == p.find("#word")?
+    for ask in [("Name","#user"),("City","#city")] {
+        let matches = tool_nodes(c,mut p,std.json.Value.parse("{\"text\":${q(ask.0)}}")?,true)?
+        assert matches.len() == 1 && matches[0].node == p.find(ask.1)?
+    }
+    let repeated = tool_nodes(c,mut p,std.json.Value.parse(r#"{"text":"Repeat"}"#)?,true)?
+    assert repeated.len() == 2 && repeated[0].node == p.find("#a")? && repeated[1].node == p.find("#b")?
+}
+
+test "tool rows remain reachable past ten thousand elements and refs are stable across windows" {
+    let c = locator_target()
+    let p = web.Page.open(net.Handle.offline()?,web.PageOptions {scripts:true,visuals:false})
+    defer p.close()
+    let html = "<!doctype html><main>"
+    for _ in 0..10000 { html.push("<a href='/'>A</a>") }
+    html.push("<button id=next>Next page</button></main>")
+    let _ = p.set_content(html,"https://locator.test/")
+    let first = std.json.Value.parse(r#"{"limit":64}"#)?
+    let part = tool_tree(mut c,mut p,"elements",first)?
+    assert tool_slice(part,first).starts_with("nextOffset=64\n")
+    assert c.tools.refs.len() < 10
+    let complete = tool_tree(mut c,mut p,"elements",std.json.Value.parse(r#"{"offset":900000}"#)?)?
+    assert complete.starts_with(part)
+    assert complete.contains("e10001 button \"Next page\" id=\"next\"")
+    let last = tool_ref(c,mut p,std.json.Value.parse(r#"{"ref":"e10001"}"#)?)?
+    assert last.node == p.find("#next")?
+    let at = complete.find("e10001")?
+    let args = std.json.Value.parse("{\"offset\":$at,\"limit\":64}")?
+    let tail = tool_slice(tool_tree(mut c,mut p,"elements",args)?,args)
+    assert tail == complete[at..]
+}

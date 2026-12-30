@@ -323,7 +323,7 @@ priv fn run_reaction(mut rt: js.Runtime, n: base.NodeId, r: Reaction) {
         _ => return
     }
     if which == CB_FORM_ASSOCIATED { args.push(wrap_or_null(mut rt, form_owner(rt.host.doc, n))) }
-    if which == CB_FORM_DISABLED { args.push(js.Value.bool(is_disabled(rt.host.doc, n))) }
+    if which == CB_FORM_DISABLED { args.push(js.Value.bool(control_disabled(rt.host.doc, n))) }
     let this = wrap_node(mut rt, n)
     let f = rt.host.dom.custom.defs[d].callbacks[which]
     let _ = call_reporting(mut rt, f, this, args)
@@ -553,23 +553,6 @@ priv fn cloned_steps(mut rt: js.Runtime, from: base.NodeId, to: base.NodeId, sub
 
 // Form-associated elements
 
-priv fn is_disabled(d: dom.Document, n: base.NodeId) -> bool {
-    if d.has_attr(n, base.atom.DISABLED) { return true }
-    let inside = n
-    let at = d.nodes[n.ix].parent
-    while at.is_some() {
-        if d.is_element(at, base.atom.FIELDSET) && d.has_attr(at, base.atom.DISABLED) {
-            // Not in its first legend.
-            let c = d.nodes[at.ix].first
-            while c.is_some() && !d.is_element(c, base.atom.LEGEND) { c = d.nodes[c.ix].next }
-            if c != inside { return true }
-        }
-        inside = at
-        at = d.nodes[at.ix].parent
-    }
-    false
-}
-
 /// A form-associated custom element, with its form and state when last looked.
 @derive(Copy)
 pub struct FormCustom { node: base.NodeId, form: base.NodeId = base.NO_NODE, disabled: bool = false }
@@ -579,7 +562,7 @@ priv fn check_forms(mut rt: js.Runtime) {
     for i in 0..rt.host.dom.form_customs.len() {
         let c = rt.host.dom.form_customs[i]
         let form = form_owner(rt.host.doc, c.node)
-        let disabled = is_disabled(rt.host.doc, c.node)
+        let disabled = control_disabled(rt.host.doc, c.node)
         if form == c.form && disabled == c.disabled { continue }
         rt.host.dom.form_customs[i] = FormCustom { node: c.node, form, disabled }
         if form != c.form { enqueue_call(mut rt, c.node, CB_FORM_ASSOCIATED) }
@@ -612,7 +595,7 @@ pub fn ElementInternals_shadow_root(rt: js.Runtime, this: Handle) -> base.NodeId
 pub fn ElementInternals_form(mut rt: js.Runtime, this: Handle) -> base.NodeId fails { js.Throw } { let n = need_form(mut rt, this)?; form_owner(rt.host.doc, n) }
 pub fn ElementInternals_will_validate(mut rt: js.Runtime, this: Handle) -> bool fails { js.Throw } {
     let n = need_form(mut rt, this)?
-    !is_disabled(rt.host.doc, n) && !rt.host.doc.has_attr(n, base.atom.READONLY)
+    !control_disabled(rt.host.doc, n) && !rt.host.doc.has_attr(n, base.atom.READONLY)
 }
 pub fn ElementInternals_set_validity(mut rt: js.Runtime, this: Handle, f: ValidityStateFlags, message: Option<str>, anchor: base.NodeId) fails { js.Throw } {
     let n = need_form(mut rt, this)?

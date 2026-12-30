@@ -13,14 +13,21 @@ priv const BAD_INPUT: u32 = 256
 priv const CUSTOM_ERROR: u32 = 512
 
 pub fn control_disabled(d: dom.Document, n: base.NodeId) -> bool {
-    if has_html(d, n, "disabled") { return true }
+    if d.has_attr(n, base.atom.DISABLED) { return true }
+    let inside = n
     let p = d.at(n).parent
     while p.is_some() {
-        if html_tag(d, p) == "fieldset" && has_html(d, p, "disabled") {
-            let child = d.at(p).first
-            while child.is_some() && html_tag(d, child) != "legend" { child = d.at(child).next }
-            if child.is_none() || !d.is_inclusive_ancestor(child, n) { return true }
+        if d.is_element(p, base.atom.FIELDSET) && d.has_attr(p, base.atom.DISABLED) {
+            // Only a direct legend child can exempt its subtree. Don't scan
+            // the entire fieldset for every ordinary control in a large form.
+            if !d.is_element(inside, base.atom.LEGEND) { return true }
+            let prev = d.at(inside).prev
+            while prev.is_some() {
+                if d.is_element(prev, base.atom.LEGEND) { return true }
+                prev = d.at(prev).prev
+            }
         }
+        inside = p
         p = d.at(p).parent
     }
     false

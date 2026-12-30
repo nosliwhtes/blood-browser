@@ -1,0 +1,85 @@
+namespace web
+
+/// A focus change ends the search. A page process can also switch documents
+/// without blurring the active element of the old window.
+priv struct SelectSearch {
+    doc: u32 = NO_SLOT
+    last: u64 = 0
+    repeated: u32 = 0
+    text: str = ""
+}
+
+/// A run of one letter cycles through matches. Keep the full run in case
+/// a different letter follows, as when typing "aar" for "Aarhus".
+priv fn select_prefix(mut s: SelectSearch, doc: u32, ch: u32, time: u64) -> (str, bool) {
+    if s.doc != doc || time < s.last || time - s.last > 1_000_000_000 {
+        s.text = ""
+        s.doc = doc
+    }
+    s.last = time
+    // Space starts a picker interaction on its own, but can also be part of a label.
+    if s.text.is_empty() && ch == ' ' { return ("", false) }
+    if s.text.is_empty() { s.repeated = ch }
+    if s.repeated != ch { s.repeated = 0 }
+    // Bound the retained input even when an automation client never pauses.
+    if s.text.len() < 4096 { s.text.push_scalar(ch) } else if s.repeated == 0 { return ("", false) }
+    if s.repeated != 0 {
+        let one = ""
+        one.push_scalar(ch)
+        return (select_fold(one), true)
+    }
+    (select_fold(s.text), false)
+}
+
+priv fn select_fold(text: str) -> str {
+    let out = ""
+    let folded = unorm.nfd(unorm.case_fold(text))
+    for c in folded.chars() {
+        if unorm.combining_class(c) == 0 { out.push_scalar(c) }
+    }
+    out
+}
+
+priv fn select_label_matches(text: str, prefix: str) -> bool {
+    let start: u64 = 0
+    while start < text.len() {
+        let ch = std.text.decode_char(text, start)
+        if !js.num.is_space(ch.c) { break }
+        start += ch.len
+    }
+    if std.text.is_ascii(text) {
+        return prefix.len() <= text.len() - start &&
+            std.text.eq_ignore_ascii_case(text[start..start + prefix.len()], prefix)
+    }
+    let folded = select_fold(text[start..])
+    folded.starts_with(prefix)
+}
+
+priv fn select_typeahead(mut rt: js.Runtime, node: base.NodeId, ch: u32) {
+    let doc = rt.host.at
+    let (prefix, cycle) = select_prefix(mut rt.host.events.input.select_search, doc, ch, now())
+    if prefix.is_empty() { return }
+    let items = select_items(rt.host.doc, node)
+    let chosen = selected_items(rt.host.doc, node)
+    let current = chosen.get(0) ?? base.NO_NODE
+    // Chrome starts after the selection (after slot zero when none is selected).
+    // A longer prefix may still match the current option without firing events.
+    let start: u64 = 0
+    for i in 0..items.len() { if items[i] == current { start = i; break } }
+    if cycle { start += 1 }
+    for offset in 0..items.len() {
+        let option = items[(start + offset) % items.len()]
+        // Unlike arrow navigation, Chrome's label search includes hidden options.
+        if option_disabled(rt.host.doc, option) { continue }
+        let label = ha(rt.host.doc, option, "label")
+        let matches = if label.is_empty() {
+            select_label_matches(HTMLOptionElement_text(rt.host.doc, option), prefix)
+        } else { select_label_matches(label, prefix) }
+        if !matches { continue }
+        if option != current || chosen.len() > 1 {
+            select_only(mut rt.host.doc, node, option)
+            input_changed(mut rt, node)
+        }
+        return
+    }
+}

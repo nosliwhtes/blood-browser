@@ -46,6 +46,7 @@ priv fn input_focus_options(mut rt: js.Runtime, n: base.NodeId, visible: bool, r
 priv fn focus_and_watch_selection(mut rt: js.Runtime, n: base.NodeId, visible: bool, reveal: bool) -> bool {
     let old = input_focused(rt.host)
     if n == old { return false }
+    rt.host.events.input.select_search = SelectSearch {}
     rt.host.html_api.focus_moves += 1
     let at = rt.host.at
     if old.is_some() {

@@ -12,35 +12,40 @@ priv fn tool_interactive(d:dom.Document,n:base.NodeId,role:str) -> bool {
 
 /// Search the light DOM and shadow trees in document order. Never use a
 /// page-defined querySelector or assign attributes to manufacture a locator.
-priv fn tool_scan(h:web.Host,args:std.json.Value,kind:str) -> Vec<base.NodeId> fails { DriverError } {
+priv fn tool_scan(h:web.Host,args:std.json.Value,kind:str,take:u64 = 0) -> Vec<base.NodeId> fails { DriverError } {
     let d: view dom.Document = h.doc
     let sel = j_str(args,"selector")
     let role = j_str(args,"role")
     let label = j_str(args,"name")
-    let text = lower_ascii(j_str(args,"text"))
+    let text = lower_ascii(web.collapse(j_str(args,"text")))
+    if text == "" && j_str(args,"text") != "" { return [] }
+    let work: u64 = 0
+    let controls: Set<u32> = Set.new()
     let matches: Set<u32> = Set.new()
-    if sel != "" {
-        let list = css.parse_selector(sel) ?? fail bad_selector()
+    let query: Option<css.SelectorList> = .None
+    if sel != "" { query = .Some(css.parse_selector(sel) ?? fail bad_selector()) }
+    if query is .Some(list) {
         for x in css.query(d,d.root,list,false) { let _ = matches.insert(x.ix) }
     }
     let out: Vec<base.NodeId> = []
     let labels = ax_labels(h)
     let stack: Vec<base.NodeId> = [d.root]
     let count: u64 = 0
-    while !stack.is_empty() && count < 200000 && out.len() < 10000 {
-        let n = stack.remove(stack.len()-1) ?? break
+    while !stack.is_empty() {
+        if count >= 200000 { fail invalid_arg("The frame exceeds the 200,000-node scan limit.") }
+        let n = stack.pop() ?? break
         count += 1
         let element = d.at(n).kind is .Element
         if element && ax_hidden(h,n) { continue }
         let child = d.at(n).last
-        while child.is_some() && stack.len() < 200000 {
+        while child.is_some() {
+            if stack.len() >= 200000 { fail invalid_arg("The frame exceeds the 200,000-node scan limit.") }
             stack.push(child)
             child = d.at(child).prev
         }
         let shadow = d.at(n).shadow
         if shadow.is_some() {
-            if sel != "" {
-                let list = css.parse_selector(sel) ?? fail bad_selector()
+            if query is .Some(list) {
                 for x in css.query(d,shadow,list,false) { let _ = matches.insert(x.ix) }
             }
             stack.push(shadow)
@@ -55,18 +60,17 @@ priv fn tool_scan(h:web.Host,args:std.json.Value,kind:str) -> Vec<base.NodeId> f
         if label != "" || text != "" {
             let name = ax_text(h,labels,n)
             if label != "" && name != label { continue }
-            if text != "" && !lower_ascii(name).contains(text) {
-                let k = d.at(n).first
-                let hit = false
-                while k.is_some() {
-                    if d.at(k).kind is .Text && lower_ascii(d.at(k).text).contains(text) { hit = true; break }
-                    k = d.at(k).next
-                }
-                if !hit { continue }
+            if text != "" {
+                if !lower_ascii(name).contains(text) && !lower_ascii(tool_inline_text(h,n,mut work)?).contains(text) { continue }
+                if tool_interactive(d,n,r) { let _ = controls.insert(n.ix) }
             }
         }
         out.push(n)
+        // Wait needs one hit, strict actions need proof of ambiguity.
+        // Text targets can still merge with a control later in the scan.
+        if take != 0 && text == "" && out.len() >= take { return out }
     }
+    if text != "" && out.len() > 1 { tool_text_targets(h,labels,controls,mut out) }
     out
 }
 
@@ -85,6 +89,7 @@ priv fn tool_ref(c:Cdp,mut p:web.Page,args:std.json.Value) -> NodeAt fails { Dri
 }
 
 priv fn tool_nodes(c:Cdp,mut p:web.Page,args:std.json.Value,unique:bool) -> Vec<NodeAt> fails { DriverError } {
+    defer { p.host.enter(p.top) }
     if j_has(args,"ref") { return [tool_ref(c,mut p,args)?] }
     let out: Vec<NodeAt> = []
     for i in 0..c.frames.len() {
@@ -94,21 +99,27 @@ priv fn tool_nodes(c:Cdp,mut p:web.Page,args:std.json.Value,unique:bool) -> Vec<
         p.host.enter(doc)
         // Names are made of the words that have a box; a selector alone needs no layout.
         if j_str(args,"role") != "" || j_str(args,"name") != "" || j_str(args,"text") != "" { p.host.ensure_layout() } else { p.host.ensure_style() }
-        for node in tool_scan(p.host,args,"find")? {
+        let need: u64 = if unique { 2 - out.len() } else { 1 }
+        for node in tool_scan(p.host,args,"find",need)? {
             out.push(NodeAt { doc,node })
-            if !unique || out.len() >= 2 { p.host.enter(p.top); return out }
+            if !unique || out.len() >= 2 { return out }
         }
     }
-    p.host.enter(p.top)
     out
 }
 
 priv fn tool_tree(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value) -> str fails { DriverError } {
     let text = ""
+    defer { p.host.enter(p.top) }
     if name == "find" && !tool_has_locator(args) { fail invalid_arg("Provide selector, name, role or text.") }
     let only: Option<NodeAt> = .None
     if j_has(args,"ref") { only = .Some(tool_ref(c,mut p,args)?) }
-    let budget = std.num.min(j_num(args,"offset",0.0).to_u64(),4000000)+64001
+    // Include one more UTF-8 scalar so even a one-byte window can advance.
+    // Redaction can shrink the prefix, so mask a stable full prefix.
+    let cap: u64 = 4_064_001
+    let offset = std.num.min(j_num(args,"offset",0.0).to_u64(),cap)
+    let limit = std.num.min(j_num(args,"limit",8000.0).to_u64(),64000)
+    let budget = if c.tools.masks.is_empty() { std.num.min(offset + limit + 4,cap) } else { cap }
     for i in 0..c.frames.len() {
         if !c.frames[i].live || c.frames[i].worker != 0 { continue }
         if j_has(args,"frame") && i != j_num(args,"frame",0.0).to_u64() { continue }
@@ -119,20 +130,26 @@ priv fn tool_tree(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value) -> str 
         let nodes = tool_scan(p.host,args,name)?
         if nodes.is_empty() { continue }
         let h = p.open_heap(doc) ?? fail no_window()
-        let rows = try tool_rows(mut c,mut p.runtimes[h.ix],i.to_u32(),nodes,only,budget)
+        let rows = try tool_rows(mut c,mut p.runtimes[h.ix],i.to_u32(),nodes,only,budget,j_str(args,"text") != "",mut text)
         p.close_heap(h)
-        if rows is .Ok(lines) && lines != "" { text.push("Frame $i\n$lines") }
-        if text.len() >= budget { break }
+        if rows is .Err(e) { fail e }
+        if rows is .Ok(true) {
+            if budget == cap { text.push("[Output truncated at the tree byte limit. Narrow the result with find or frame.]\n") }
+            break
+        }
     }
-    p.host.enter(p.top)
     if text == "" { "No matches. Check tree or try a different locator." } else { text }
 }
 
-priv fn tool_rows(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.NodeId>,only:Option<NodeAt>,budget:u64) -> str fails { DriverError } {
-    let text = ""
+/// True only when at least one matching row remains beyond the byte window.
+priv fn tool_rows(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.NodeId>,only:Option<NodeAt>,budget:u64,by_text:bool,mut text:str) -> bool fails { DriverError } {
+    let first = true
     let labels = ax_labels(rt.host)
+    let work: u64 = 0
     for n in nodes {
         if only is .Some(a) && (a.doc != rt.host.at || a.node != n) { continue }
+        if text.len() >= budget { return true }
+        if first { text.push("Frame $frame\n"); first = false }
         let id = hold_node(mut c,mut rt,frame,n)?
         let num = c.tools.numbers.lookup(id) ?? 0
         if num == 0 {
@@ -144,7 +161,9 @@ priv fn tool_rows(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.NodeId>,o
         let role = ax_role(rt.host,labels,n)
         let name = ax_text(rt.host,labels,n)
         let tag = tag_of(rt.host.doc,n)
-        if name == "" && !(tag is "input" | "select" | "textarea" | "form" | "iframe") {
+        if name == "" && by_text {
+            name = tool_inline_text(rt.host,n,mut work)?
+        } else if name == "" && !(tag is "input" | "select" | "textarea" | "form" | "iframe") {
             let k = rt.host.doc.at(n).first
             while k.is_some() && name.len() < 160 {
                 if rt.host.doc.at(k).kind is .Text { name.push(tool_short(rt.host.doc.at(k).text,160)) }
@@ -162,11 +181,19 @@ priv fn tool_rows(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.NodeId>,o
         }
         if tag == "option" { text.push(" value=${q(tool_short(web.HTMLOptionElement_value(rt.host.doc,n),100))}") }
         if tag == "input" && role is "checkbox" | "radio" { text.push(" checked=${web.HTMLInputElement_checked(rt.host.doc,n)}") }
-        if attr_of(rt.host.doc,n,"disabled").is_some() || (tag == "option" && web.option_disabled(rt.host.doc,n)) { text.push(" disabled") }
+        if tool_disabled(rt.host.doc,n,tag) { text.push(" disabled") }
         text.push("\n")
-        if text.len() >= budget { break }
     }
-    text
+    false
+}
+
+/// A disabled fieldset disables controls, but links inside it still work.
+priv fn tool_disabled(d:dom.Document,n:base.NodeId,tag:str) -> bool {
+    match tag {
+        "input" | "select" | "textarea" | "button" | "fieldset" => web.control_disabled(d,n)
+        "option" => option_blocked(d,n,web.option_select(d,n))
+        _ => attr_of(d,n,"disabled").is_some()
+    }
 }
 
 /// How the value of a control is written, for a model that wrote it another way.
@@ -183,13 +210,13 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
     let tag = tag_of(p.host.doc,n)
     let ty = lower_ascii(attr_text(p.host.doc,n,"type"))
     let value = j_str(args,"value")
-    if attr_of(p.host.doc,n,"disabled").is_some() { fail inactive() }
+    if tool_disabled(p.host.doc,n,tag) { fail inactive() }
     if name == "select" {
         if tag != "select" { fail invalid_arg("Choose a select control from forms.") }
         let query = css.parse_selector("option") ?? fail bad_selector()
         for option in css.query(p.host.doc,n,query,false) {
-            if !web.option_disabled(p.host.doc,option) && web.HTMLOptionElement_value(p.host.doc,option) == value {
-                if !web.HTMLOptionElement_selected(p.host.doc,option) { option_click(mut p,NodeAt { doc:a.doc,node:option })? }
+            if !web.option_disabled(p.host.doc,option) && web.HTMLOptionElement_value(p.host.doc,option) == value && web.option_select(p.host.doc,option) == n {
+                if !web.HTMLOptionElement_selected(p.host.doc,option) { option_click(mut p,NodeAt { doc:a.doc,node:option },true)? }
                 return
             }
         }
@@ -225,7 +252,7 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
         // Say so before anything is cleared, never after.
         if !web.user_takes(p.host.doc,n,given) { fail invalid_arg("This control can't hold that value. Use ${tool_format(ty)}.") }
         if web.user_picks(p.host.doc,n) {
-            if web.control_disabled(p.host.doc,n) || attr_of(p.host.doc,n,"readonly").is_some() { fail inactive() }
+            if attr_of(p.host.doc,n,"readonly").is_some() { fail inactive() }
             control_scroll(mut p,a)
             p.host.enter(p.top)
             let _ = element_center(mut p,a)?

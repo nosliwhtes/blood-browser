@@ -34,7 +34,7 @@ priv fn in_optgroup(d: dom.Document, owner: base.NodeId, n: base.NodeId) -> bool
 }
 
 /// The same boundaries in reverse. Placeholder labels cannot be grouped.
-priv fn option_select(d: dom.Document, option: base.NodeId, allow_group: bool = true) -> base.NodeId {
+pub fn option_select(d: dom.Document, option: base.NodeId, allow_group: bool = true) -> base.NodeId {
     let group = allow_group
     let n = d.at(option).parent
     while n.is_some() {

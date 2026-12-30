@@ -1,0 +1,56 @@
+namespace app
+
+/// Text locators can span markup within a line. Keep a boundary between
+/// unrelated blocks, and never use a descendant control's value as prose.
+priv fn tool_inline_text(h:web.Host,n:base.NodeId,mut work:u64) -> str fails { DriverError } {
+    let out = ""
+    tool_inline_words(h,n,0,mut work,mut out)?
+    out
+}
+
+priv fn tool_inline_words(h:web.Host,n:base.NodeId,depth:u32,mut work:u64,mut out:str) fails { DriverError } {
+    if depth > 64 || tag_of(h.doc,n) is "input" | "textarea" | "select" | "iframe" | "script" | "style" | "template" { return }
+    for child in web.flat_children(h,n) {
+        // Count repeated visits on deeply nested inline pages as well as bytes.
+        work += 16
+        if work > 33_554_432 { fail wd_error("unknown error","Locator text budget") }
+        if h.doc.at(child).kind is .Text {
+            let piece = ax_words(h,child,false).text
+            work += piece.len()
+            if work > 33_554_432 { fail wd_error("unknown error","Locator text budget") }
+            let words = ax_squeeze(piece)
+            if words.starts_with(" ") && (out.ends_with(" ") || out.ends_with("\n")) { out.push(words[1..]) }
+            else { out.push(words) }
+        } else if h.doc.at(child).kind is .Element && !ax_hidden(h,child) {
+            let s = css.style_id(h.view.styles,child,.None)
+            let contents = s != css.NO_STYLE && h.view.styles.pool[s].display is .Contents
+            if contents || ax_in_line(h,child,.None) && tag_of(h.doc,child) != "br" {
+                tool_inline_words(h,child,depth+1,mut work,mut out)?
+            } else if out != "" && !out.ends_with("\n") { out.push("\n") }
+        }
+    }
+}
+
+/// Prefer the narrowest matching text unless it belongs to a matching
+/// interactive control. Only matches surviving selector, role and name
+/// filters participate, so an explicit request for a span still works.
+priv fn tool_text_targets(h:web.Host,labels:AxLabels,controls:Set<u32>,mut nodes:Vec<base.NodeId>) {
+    let skip: Set<u32> = Set.new()
+    for n in nodes {
+        let control = controls.contains(n.ix)
+        let at = n
+        for _step in 0..=64 {
+            if at.is_none() { break }
+            if controls.contains(at.ix) && at != n {
+                if !control { let _ = skip.insert(n.ix) }
+                break
+            }
+            if !control && labels.control.lookup(at.ix) is .Some(id) && controls.contains(id) {
+                let _ = skip.insert(n.ix)
+            }
+            if at != n { let _ = skip.insert(at.ix) }
+            at = ax_up(h,at)
+        }
+    }
+    nodes.retain { n => !skip.contains(n.ix) }
+}

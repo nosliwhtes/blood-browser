@@ -19,7 +19,7 @@ pub fn flat_children(h: Host, n: base.NodeId) -> Vec<base.NodeId> {
 
 /// Whether a person can put the focus there.
 pub fn takes_focus(d: dom.Document, n: base.NodeId) -> bool { can_focus(d, n) }
-pub fn is_off(d: dom.Document, n: base.NodeId) -> bool { is_disabled(d, n) }
+pub fn is_off(d: dom.Document, n: base.NodeId) -> bool { control_disabled(d, n) }
 /// The editable region `n` is in.
 pub fn editable_region(d: dom.Document, n: base.NodeId) -> base.NodeId { editing_host(d, n) }
 /// What a form control holds passes its constraints. Fires nothing.

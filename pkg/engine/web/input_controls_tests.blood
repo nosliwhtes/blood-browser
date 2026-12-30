@@ -1,5 +1,26 @@
 namespace web
 
+test "input: disabled fieldsets block selection and uploads outside the first legend" {
+    let p = input_page("""
+    <fieldset disabled id=group>
+      <span>Before the legend</span>
+      <legend><span><select id=allowed><option>a<option>b</select></span></legend>
+      <legend><select id=blocked><option>a<option>b</select></legend>
+      <fieldset><legend><input id=file type=file hidden></legend></fieldset>
+    </fieldset>
+    """)?
+    defer p.close()
+    assert (try p.select_value("#blocked", "b")).is_err()
+    assert (try p.select_option("#blocked", "b")).is_err()
+    assert (try p.upload_files("#file", [Upload { name: "one.txt", data: [1] }])).is_err()
+    p.select_value("#allowed", "b")?
+    assert p.evaluate("allowed.value==='b' && blocked.value==='a' && file.files.length===0")? == "true"
+    let _ = p.evaluate("group.disabled=false")?
+    p.select_option("#blocked", "b")?
+    p.upload_files("#file", [Upload { name: "one.txt", data: [1] }])?
+    assert p.evaluate("blocked.value==='b' && file.files.length===1")? == "true"
+}
+
 test "input: options and upload are live properties and fire input before change" {
     let p = input_page("<select id=x><option>A<option value=b>B</select><input id=f type=file hidden>")?
     defer p.close()

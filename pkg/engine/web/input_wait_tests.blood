@@ -15,9 +15,38 @@ test "input: visible and hidden, stable center, overlays and text" {
     p.wait_for_function("() => true", 500)?
     p.wait_for_text("visible text", 100)?
     assert (try p.wait_for_text("hidden text", 1)).is_err()
-    assert (try input_ready(mut p, "#target", 40)).is_err()
+    p.action_deadline = deadline_in(40)
+    assert (try input_ready(mut p, "#target")).is_err()
     let cover = p.find("#cover")?
     p.host.doc.remove(cover)
-    let (n, pt) = input_ready(mut p, "#target", 500)?
+    p.action_deadline = deadline_in(500)
+    let (n, pt) = input_ready(mut p, "#target")?
     assert n == p.find("#target")? && pt.x == 85.0 && pt.y == 40.0
+}
+
+test "input: readiness and dispatch share the job deadline, timed clicks only narrow it" {
+    let p = input_page("<button id=x>Go</button>")?
+    defer p.close()
+    let long = deadline_in(30_000)
+    assert input_deadline(p) < long
+    p.action_deadline = long
+    let _ = input_ready(mut p, "#x")?
+    assert p.host.deadline == long
+    p.hover("#x")?
+    assert p.host.deadline == long
+    assert (try p.click_timed("#missing", 1)).is_err()
+    assert p.action_deadline == long
+    p.click_timed("#x", 1000)?
+    assert p.action_deadline == long && p.host.deadline < long
+    p.action_deadline = 1
+    assert (try p.click_timed("#x", 1000)).is_err()
+    assert p.action_deadline == 1 && p.host.deadline == 1
+}
+
+test "input: readiness honors disabled fieldsets and the first legend exception" {
+    let p = input_page("<fieldset disabled><legend><button id=ok>Go</button></legend><button id=blocked>Stop</button><a id=link href='#'>Link</a></fieldset>")?
+    defer p.close()
+    assert (try p.click_timed("#blocked", 80)).is_err()
+    p.click_timed("#ok", 1000)?
+    p.hover("#link")?
 }

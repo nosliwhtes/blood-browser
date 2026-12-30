@@ -50,10 +50,21 @@ number you can reuse after a navigation. If it goes stale, request a
 new tree. For replay prefer an explicit, unique locator. Use `wait` for
 a page-specific condition; load does not imply the application is ready.
 
+Text can span visible inline markup. A matching button and its caption
+count as one target. Two buttons with the same caption still require a
+more specific locator. `forms` marks controls disabled by a fieldset,
+including options in disabled selects. The first legend keeps its HTML
+exception.
+
 Use `markdown`, `html` or `links` for reading, `structured_data` for metadata
 and JSON-LD, and `extract` with a [selector schema](extract.md) for precise
 fields. A clipped result starts with `nextOffset`; repeat with that byte
 offset and the same inputs. Reads are live, not a frozen snapshot.
+On large pages, `tree`, `elements`, `forms` and `find` can continue past
+10,000 rows. A scan over 200,000 nodes in a frame or a tab that exhausts
+its 100,000 references returns an error. A listing reaching the roughly
+4 MB output cap ends with an explicit truncation notice. Use `find` or
+`frame` to narrow the result.
 Repeating `evaluate` re-executes the expression, including its side effects.
 `search` navigates to DuckDuckGo by default. Choose a search URL prefix
 ending in the query assignment with `--search-url`. Queries go to that

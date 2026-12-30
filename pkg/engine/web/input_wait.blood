@@ -3,7 +3,11 @@ namespace web
 @derive(Copy, Eq)
 pub enum SelectorState { Attached, Visible, Hidden, Detached }
 
-priv const INPUT_TIMEOUT: u64 = 5000
+/// A standalone Page has no enclosing job. Jobs share one absolute deadline
+/// across readiness, event dispatch, and any navigation the input starts.
+priv fn input_deadline(p: Page) -> u64 {
+    if p.action_deadline == std.u64.MAX { deadline_in(5000) } else { p.action_deadline }
+}
 
 priv fn input_visible(v: View, i: u32, hit: bool) -> bool {
     if i >= v.tree.boxes.len() { return false }
@@ -102,8 +106,8 @@ priv fn input_scroll_to(mut v: View, x: f32, y: f32) {
 
 /// Retry the selector (not a stale node) after every frame. Require two
 /// identical bounds and the element or a descendant at the visible midpoint.
-priv fn input_ready(mut p: Page, selector: str, timeout_ms: u64) -> (base.NodeId, base.Point) fails { LoadError } {
-    let until = std.num.min(p.action_deadline, deadline_in(timeout_ms))
+priv fn input_ready(mut p: Page, selector: str) -> (base.NodeId, base.Point) fails { LoadError } {
+    let until = input_deadline(p)
     p.host.deadline = until
     let previous = base.NO_NODE
     let before = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
@@ -112,7 +116,7 @@ priv fn input_ready(mut p: Page, selector: str, timeout_ms: u64) -> (base.NodeId
             LoadError { kind: .NoSuchElement, .. } => base.NO_NODE
             e => fail e
         }
-        if n.is_some() && !p.host.doc.has_attr(n, base.atom.DISABLED) && input_bounds(mut p.host, n) is .Some(r) {
+        if n.is_some() && !input_disabled(p.host.doc, n) && input_bounds(mut p.host, n) is .Some(r) {
             let viewport = base.Rect { x: 0.0, y: 0.0, w: p.host.view.size.w, h: p.host.view.size.h }
             let visible = r.intersect(viewport)
             if visible.is_empty() {
