@@ -168,10 +168,26 @@ priv fn page_options(job: Job) -> web.PageOptions {
     }
 }
 
+/// A stateless DOM read needn't fetch linked stylesheets or follow @imports.
+/// Keep normal requests for observers and for sessions that retain cookies
+/// or cached responses. Validate the schema after navigation and root lookup.
+priv fn prepare_extraction(job: Job, mut o: web.PageOptions) -> std.json.Value {
+    if !(job.what is .Extract) { return .Null }
+    let spec = std.json.Value.parse(job.spec) ?? .Null
+    if o.reader && !o.observe_wait && !o.trace_turns && job.until is .Settled &&
+        job.session_jar.is_none() && job.session_cache.is_empty() && job.session_ticket == 0 &&
+        job.previous_ticket == 0 && job.cookies.is_empty() && job.headers.is_empty() &&
+        spec.is_object() && !extract.selection_needs_style(spec) {
+        o.styles = false
+    }
+    move spec
+}
+
 priv fn work(mut page: web.Page, job: Job, timezone: str) -> Output needs { std.tasks.Tasks } fails { web.LoadError } {
     let until = web.deadline_in(job.timeout_ms)
     page.host.deadline = until
     if !timezone.is_empty() && !page.set_zone(timezone) { return Output.failed(.BadJob, "invalid timezone") }
+    let spec = prepare_extraction(job, mut page.host.o)
     if job.html is .Some(text) {
         let _ = page.set_content(text, job.url)
     } else {
@@ -227,10 +243,10 @@ priv fn work(mut page: web.Page, job: Job, timezone: str) -> Output needs { std.
         job.what is .Render && (job.outputs.is_empty() || job.outputs.contains(.Screenshot))) {
         page.host.snapshot_fonts(until)
     }
-    one_output(mut page, job, job.what, until)?
+    one_output(mut page, job, job.what, until, spec)?
 }
 
-priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Output needs { std.tasks.Tasks } fails { web.LoadError } {
+priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64, spec: std.json.Value = .Null) -> Output needs { std.tasks.Tasks } fails { web.LoadError } {
     match what {
         .Screenshot => shoot(mut page, job)?
         .Evaluate => {
@@ -252,7 +268,6 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp
         }
         .Extract => {
             let root = if job.selector.is_empty() { page.host.doc.root } else { page.find(job.selector)? }
-            let spec = std.json.Value.parse(job.spec) ?? .Null
             let data = extract_fields(mut page, spec, root, job.timings)
             if data == "null" { fail web.LoadError { kind: .BadSelector, message: "spec must be a JSON object" } }
             text_output("application/json", data)

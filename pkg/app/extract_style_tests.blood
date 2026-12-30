@@ -1,5 +1,62 @@
 namespace app
 
+test "stateless no-script attribute extraction skips stylesheet requests and keeps raw markup" {
+    let source = "<link rel=preload as=style href='a.css'><link rel=stylesheet href='a.css'><style>@import 'b.css';</style><a href='tea'>Tea</a>"
+    let job = Job {
+        what: .Extract, scripts: false
+        spec: r#"{"sheet":{"selector":"link[rel=stylesheet]","attr":"href"},"item":{"selector":"a","type":"html"}}"#
+    }
+    let p = web.Page.open(net.Handle.offline()?, page_options(job))
+    defer p.close()
+    let spec = prepare_extraction(job, mut p.host.o)
+    let _ = p.set_content(source, "https://example.test/")
+    assert p.host.io.next_id == 0 && p.host.view.sheets.is_empty()
+    let root = p.host.doc.root
+    assert extract_fields(mut p, spec, root, false) == r#"{"sheet":"a.css","item":"Tea"}"#
+
+    job.spec = r#"{"nested":{"selector":"body","fields":{"visible":"a"}}}"#
+    let styled = web.Page.open(net.Handle.offline()?, page_options(job))
+    defer styled.close()
+    let _ = prepare_extraction(job, mut styled.host.o)
+    let _ = styled.set_content(source, "https://example.test/")
+    assert styled.host.io.next_id > 0 && !styled.host.view.sheets.is_empty()
+}
+
+priv fn extraction_loads_styles(job: Job) -> bool {
+    let o = page_options(job)
+    let _ = prepare_extraction(job, mut o)
+    o.styles
+}
+
+test "scripted, observed, invalid and stateful extractions retain stylesheet requests" {
+    let job = Job { what: .Extract, scripts: false, spec: "[" }
+    assert extraction_loads_styles(job)
+    job.spec = r#"{"link":{"selector":"a","attr":"href"}}"#
+    assert !extraction_loads_styles(job)
+    for until in [Until.Load, Until.DomReady, Until.NetworkIdle, Until.NetworkIdle2, Until.SettledVirtual] {
+        job.until = until
+        assert extraction_loads_styles(job)
+    }
+    job.until = .Settled
+    job.scripts = true
+    assert extraction_loads_styles(job)
+    job.scripts = false
+    job.wait_selector = "a"
+    assert extraction_loads_styles(job)
+    job.wait_selector = ""
+    job.actions.push(.Click("a"))
+    assert extraction_loads_styles(job)
+    job.actions.clear()
+    job.delay_ms = 1
+    assert extraction_loads_styles(job)
+    job.delay_ms = 0
+    job.session_jar = .Some([])
+    assert extraction_loads_styles(job)
+    job.session_jar = .None
+    job.cookies.push(Pair { name:"", value:"id=x" })
+    assert extraction_loads_styles(job)
+}
+
 test "extract skips final style for raw fields and keeps styled text in mixed jobs" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let job = Job {
