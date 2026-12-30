@@ -12,6 +12,7 @@ priv struct Shot {
 
 priv fn shot_data(body: str) -> Option<Shot> {
     let data = std.json.Value.parse(body) ?? return .None
+    if !completed(data.get_view("notes")?) { return .None }
     if number(data,"width") != 1280 || number(data,"height") != 720 { return .None }
     let png = data.get_view("base64")?.as_str()?
     if !png.starts_with("iVBORw0KGgo") { return .None }

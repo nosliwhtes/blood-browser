@@ -29,3 +29,12 @@ test "a truncated vocabulary is not a match even when every remaining word agree
     assert a.status == "ok" && b.status == "ok"
     assert similarity(a,b) < 0.7 && similarity(b,a) == similarity(a,b)
 }
+
+test "a returned screenshot cannot turn an incomplete load into a timing" {
+    let data = r#"{"width":1280,"height":720,"base64":"iVBORw0KGgo","timings":{},"notes":[]}"#
+    for reason in ["page did not settle","gave up waiting for images and fonts","no time left for actions"] {
+        assert shot_data(data.replace("[]","[\"$reason\"]")).is_none()
+    }
+    assert completed(std.json.Value.parse(r#"["stylesheet: this type of request is blocked"]"#)?)
+    assert !completed(.Null)
+}

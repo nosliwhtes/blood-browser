@@ -14,12 +14,7 @@ priv fn raw_result(body: str, title: str, minimum: u64) -> Option<RawTrial> {
     let status = payload.get_view("status")?.as_u64()?
     if status < 200 || status >= 300 { return .None }
     if !payload.get_view("title")?.as_str()?.ascii_lower_str().contains(title.ascii_lower_str()) { return .None }
-    let notes = payload.get_view("notes")?
-    if !notes.is_array() { return .None }
-    for i in 0..notes.len() {
-        let note = notes.at_view(i)?.as_str()?
-        if note.starts_with("gave up waiting") || note.starts_with("no time left") || note == "page did not settle" { return .None }
-    }
+    if !completed(payload.get_view("notes")?) { return .None }
     let timings = payload.get_view("timings")?
     let trial = RawTrial {}
     if timings.get_view("first byte") is .Some(t) { trial.first_byte = t.as_u64()? }

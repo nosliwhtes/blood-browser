@@ -55,17 +55,25 @@ priv fn number(data: std.json.Value, key: str) -> u64 {
     if data.get_view(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
 }
 
+/// A script deadline can return partial content with a successful exit,
+/// including a valid PNG. Expected blocked-resource notes are harmless.
+priv fn completed(notes: std.json.Value) -> bool {
+    if !notes.is_array() { return false }
+    for i in 0..notes.len() {
+        let item = notes.at_view(i) ?? return false
+        let note = item.as_str() ?? return false
+        if note.starts_with("gave up waiting") || note.starts_with("no time left") || note == "page did not settle" { return false }
+    }
+    true
+}
+
 priv fn inspect_result(data: str, marker: str, mut v: Visit) {
     let root = std.json.Value.parse(data) ?? { v.status = "invalid-json"; return }
     let code = number(root,"status")
     if code < 200 || code >= 300 { v.status = "http-$code"; return }
     let .Some(notes) = root.get_view("notes") else { v.status = "missing-notes"; return }
-    if !notes.is_array() { v.status = "invalid-notes"; return }
+    if !completed(notes) { v.status = "incomplete"; return }
     let desc = std.json.Value.encode(notes).ascii_lower_str()
-    if desc.contains("gave up waiting") || desc.contains("did not settle") || desc.contains("no time left") {
-        v.status = "incomplete"
-        return
-    }
     v.pending = desc.contains("request") && desc.contains("pending")
     if root.get_view("timings") is .Some(t) {
         let stages: Vec<str> = []
