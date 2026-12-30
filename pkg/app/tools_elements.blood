@@ -132,8 +132,8 @@ priv fn tool_tree(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value) -> str 
         let h = p.open_heap(doc) ?? fail no_window()
         let rows = try tool_rows(mut c,mut p.runtimes[h.ix],i.to_u32(),nodes,only,budget,j_str(args,"text") != "",mut text)
         p.close_heap(h)
-        if rows is .Err(e) { fail e }
-        if rows is .Ok(true) {
+        let more = match move rows { .Ok(full) => full, .Err(e) => fail e }
+        if more {
             if budget == cap { text.push("[Output truncated at the tree byte limit. Narrow the result with find or frame.]\n") }
             break
         }
