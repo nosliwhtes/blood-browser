@@ -12,6 +12,8 @@ priv struct Base {
     /// The whole path.
     path: str = "/"
     query: str = ""
+    /// One reverse index shared by the URLs extracted from this document.
+    legacy: Option<html.LegacyIndex> = .None
     ok: bool = false
 }
 
@@ -202,7 +204,7 @@ priv fn resolve(mut out: std.bytes.Bytes, b: Base, href: str) -> Href {
             out.push_bytes(name)
             out.push_str("://")
             if name == b"file" { at = if slashes >= 3 { at - 1 } else { at } }
-            push_rest(mut out, s[at..n], name)
+            push_rest(mut out, s[at..n], name, b)
             return .Web
         }
         for k in 0..sl { out.push_byte(lower(s[i + k])) }
@@ -222,7 +224,7 @@ priv fn push_doc(mut out: std.bytes.Bytes, b: Base) {
 }
 
 /// Host, path, query and fragment, after `scheme://`.
-priv fn push_rest(mut out: std.bytes.Bytes, s: [u8], scheme: [u8]) {
+priv fn push_rest(mut out: std.bytes.Bytes, s: [u8], scheme: [u8], b: Base) {
     let h = find_any(s, 0, b"/\\?#")
     let host = s[0..h]
     let cut = host.len()
@@ -274,13 +276,20 @@ priv fn push_rest(mut out: std.bytes.Bytes, s: [u8], scheme: [u8]) {
     out.push_byte('/')
     let q = find_any(s, h, b"?#")
     if q > h { push_path(mut out, root, s[h + 1..q], true) }
-    push_query(mut out, s[q..])
+    push_query(mut out, s[q..], scheme, b)
 }
 
 /// `?query#fragment`, either or both missing.
-priv fn push_query(mut out: std.bytes.Bytes, s: [u8]) {
+priv fn push_query(mut out: std.bytes.Bytes, s: [u8], scheme: [u8], b: Base) {
     let f = find_any(s, 0, b"#")
-    encode(mut out, s[0..f], ENC_QUERY)
+    // The URL Standard applies the document encoding only to queries of
+    // special URLs other than WebSockets. Paths and fragments stay UTF-8.
+    if f > 1 && b.legacy is .Some(index)
+        && (scheme == b"http" || scheme == b"https" || scheme == b"file" || scheme == b"ftp")
+        && (index.name == "ISO-2022-JP" || !std.bytes.is_ascii(s[1..f])) {
+        out.push_byte('?')
+        out.push_str(html.legacy_encode(index, text_of(s[1..f]), false))
+    } else { encode(mut out, s[0..f], ENC_QUERY) }
     if f < s.len() {
         out.push_byte('#')
         encode(mut out, s[f + 1..], ENC_FRAG)
@@ -295,23 +304,23 @@ priv fn resolve_rel(mut out: std.bytes.Bytes, b: Base, s: [u8]) -> Href {
     let slash = s[0] == '/' || s[0] == '\\'
     if !b.ok {
         if s[0] == '#' || s[0] == '?' {
-            push_query(mut out, s)
+            push_query(mut out, s, b.scheme, b)
         } else {
             let q = find_any(s, 0, b"?#")
             encode(mut out, s[0..q], ENC_PATH)
-            push_query(mut out, s[q..])
+            push_query(mut out, s[q..], b.scheme, b)
         }
         return if s[0] == '#' { .Fragment } else { .Web }
     }
     if s[0] == '#' {
         push_doc(mut out, b)
-        push_query(mut out, s)
+        push_query(mut out, s, b.scheme, b)
         return .Fragment
     }
     out.push_str(b.scheme)
     if slash && s.len() > 1 && (s[1] == '/' || s[1] == '\\') {
         out.push_str("://")
-        push_rest(mut out, s[2..], b.scheme)
+        push_rest(mut out, s[2..], b.scheme, b)
         return .Web
     }
     out.push_str("://")
@@ -319,7 +328,7 @@ priv fn resolve_rel(mut out: std.bytes.Bytes, b: Base, s: [u8]) -> Href {
     let root = out.len()
     if s[0] == '?' {
         out.push_str(b.path)
-        push_query(mut out, s)
+        push_query(mut out, s, b.scheme, b)
         return .Web
     }
     let q = find_any(s, 0, b"?#")
@@ -330,21 +339,27 @@ priv fn resolve_rel(mut out: std.bytes.Bytes, b: Base, s: [u8]) -> Href {
         out.push_str(b.dir)
         push_path(mut out, root, s[0..q], true)
     }
-    push_query(mut out, s[q..])
+    push_query(mut out, s[q..], b.scheme, b)
     .Web
 }
 
 /// The address relative links in `doc` resolve against.
 priv fn base_of(doc: dom.Document, given: str) -> Base {
-    if !given.is_empty() { return parse_base(given) }
-    if !doc.base_url.is_empty() { return parse_base(doc.base_url) }
-    let own = parse_base(doc.url)
+    let own = if !given.is_empty() { parse_base(given) }
+        else if !doc.base_url.is_empty() { parse_base(doc.base_url) }
+        else { parse_base(doc.url) }
+    own.legacy = html.LegacyIndex.for_label(doc.encoding)
+    if !given.is_empty() || !doc.base_url.is_empty() { return own }
     let el = doc.find(doc.root, base.atom.HEAD)
     if el.is_none() { return own }
     let b = doc.find(el, base.atom.BASE)
     if b.is_none() || !doc.has_attr(b, base.atom.HREF) { return own }
     let out = std.bytes.Bytes.new()
-    if resolve(mut out, own, attr_or(doc, b, base.atom.HREF)) is .Web { return parse_base(text_of(out.view_of())) }
+    if resolve(mut out, own, attr_or(doc, b, base.atom.HREF)) is .Web {
+        let resolved = parse_base(text_of(out.view_of()))
+        resolved.legacy = std.mem.take(mut own.legacy)
+        return resolved
+    }
     own
 }
 

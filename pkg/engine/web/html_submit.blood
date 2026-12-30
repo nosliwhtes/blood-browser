@@ -167,9 +167,9 @@ priv fn submission_body(mut rt: js.Runtime, h: Handle, enc: str, index: u32) -> 
         } else {
             if !out.is_empty() { out.push("&") }
             if index != NO_SLOT {
-                out.push(legacy_encode(rt.host.network.encodings[index],form_lines(e.0),true))
+                out.push(html.legacy_encode(rt.host.network.encodings[index],form_lines(e.0),true))
                 out.push("=")
-                out.push(legacy_encode(rt.host.network.encodings[index],form_lines(v),true))
+                out.push(html.legacy_encode(rt.host.network.encodings[index],form_lines(v),true))
             } else {
                 std.url.encode_form(mut out,form_lines(e.0))
                 out.push("=")

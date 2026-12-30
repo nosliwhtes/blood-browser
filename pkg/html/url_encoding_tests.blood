@@ -1,0 +1,31 @@
+namespace html
+
+test "each single-byte URL encoder reverses its decoder's first mapping" {
+    for i in 0..ENCODINGS.len() {
+        if !(kind_of(i) is .Single) { continue }
+        let codec = LegacyIndex.for_label(ENCODINGS[i])
+        assert codec.is_some()
+        if codec is .Some(index) {
+            let seen: Set<str> = Set.new()
+            for n in 128..256 {
+                let byte: [u8; 1] = [n.to_u8()]
+                let scalar = decode(byte, ENCODINGS[i])
+                if scalar == "�" || !seen.insert(scalar.clone()) { continue }
+                let expected = std.text.ascii_upper_str(std.enc.hex_str(byte))
+                std.test.assert_eq(ENCODINGS[i], legacy_encode(index, scalar, false), "%$expected")
+            }
+        }
+    }
+}
+
+test "URL input preprocessing leaves submitted field bytes intact" {
+    let codec = LegacyIndex.for_label("latin1")
+    assert codec.is_some()
+    if codec is .Some(index) {
+        assert legacy_encode(index, "a\t€\r\nb c", false) == "a%80b%20c"
+        assert legacy_encode(index, "a\t€\r\nb c", true) == "a%09%80%0D%0Ab+c"
+    }
+    for label in ["utf-8", "utf-16", "utf-16be", "replacement", "unknown"] {
+        assert LegacyIndex.for_label(label).is_none()
+    }
+}

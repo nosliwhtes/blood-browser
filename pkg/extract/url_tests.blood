@@ -58,3 +58,32 @@ test "a single slash after the base scheme keeps the authority" {
     assert absolute("https://other.test/tea", b) == "https://other.test/tea"
     assert absolute("http:/other.test/tea", b) == "http://other.test/tea"
 }
+
+test "GBK link queries agree across links, Markdown and absolute fields" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("<!doctype html><meta charset=gbk><a href='/s?q=")
+    raw.push_bytes([0xd6,0xd0,0xce,0xc4])
+    raw.push_str("'>Search</a>")
+    let d = html.parse(raw.view_of(), html.Options {})
+    d.url = "https://example.org/index"
+    assert d.encoding == "GBK"
+    let got = links(d, .None, Options {})
+    assert got.len() == 1 && got[0].url == "https://example.org/s?q=%D6%D0%CE%C4" && got[0].internal
+    assert markdown(d, .None, Options {}) == "[Search](https://example.org/s?q=%D6%D0%CE%C4)\n"
+    let spec = r#"{"url":{"selector":"a","attr":"href","absolute":true},"raw":{"selector":"a","attr":"href"}}"#
+    assert select(d, spec) == r#"{"url":"https://example.org/s?q=%D6%D0%CE%C4","raw":"/s?q=中文"}"#
+}
+
+test "legacy queries preserve escapes and use UTF-8 for paths, fragments and WebSockets" {
+    let d = html.parse("<base href='/menu/'><a href='&#x65E5;?&#x3042;=&#x1F642;#&#x65E5;'>One</a><a href='//cdn.test/?q=&#x3042;'>Two</a><a href='wss://socket.test/?q=&#x3042;'>Three</a>", html.Options { charset: "Shift_JIS" })
+    d.url = "https://example.org/"
+    let got = links(d, .None, Options {})
+    assert got.len() == 3
+    assert got[0].url == "https://example.org/menu/%E6%97%A5?%82%A0=%26%23128578%3B#%E6%97%A5"
+    assert got[1].url == "https://cdn.test/?q=%82%A0"
+    assert got[2].url == "wss://socket.test/?q=%E3%81%82"
+    let latin = html.parse("<a href='?x=&#x20AC;\t%20&#xe9; a'>Link</a><a href='https://a.test/?x=%80%20%E9%20a'>Same</a>", html.Options { charset: "windows-1252" })
+    let deduped = links(latin, .None, Options { base_url: "https://a.test/" })
+    assert deduped.len() == 1 && deduped[0].url == "https://a.test/?x=%80%20%E9%20a"
+    assert absolute("?x=€", "https://a.test/") == "https://a.test/?x=%E2%82%AC"
+}
