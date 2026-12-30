@@ -1,0 +1,88 @@
+/// Compare two real browser executables on the same offline input. Include
+/// startup and stdout transfer in elapsed time, but exclude fixture construction.
+namespace cli_bench
+
+priv struct Case { name: str, args: Vec<str> }
+
+priv fn fixtures() -> Vec<Case> {
+    let catalog = "<!doctype html><base href='https://shop.test/'><main>"
+    for i in 0..1000 {
+        catalog.push("<article><a href='p/$i'>Tea $i</a><span class=cost>USD $i</span><b>sku-$i</b></article>")
+    }
+    catalog.push("</main>")
+    let list = "<!doctype html><b></b>"
+    for _ in 0..5000 { list.push("<i></i>") }
+    let links = "<!doctype html><base href='https://shop.test/'>"
+    for i in 0..3000 { links.push("<a href='p/$i'>Tea $i</a> ") }
+    let grid = "<!doctype html><style>body{margin:0}div{position:absolute;width:420px;height:260px;border-radius:20px;box-shadow:0 8px 50px #0007;background:white}</style>"
+    for row in 0..3 {
+        for col in 0..4 { grid.push("<div style='top:${row*360+46}px;left:${col*480+30}px'></div>") }
+    }
+    let attrs = r#"{"urls":{"selector":"a","attr":"href","all":true,"absolute":true}}"#
+    let rows = r#"{"rows":{"selector":"article","all":true,"fields":{"title":"a","cost":{"selector":".cost","regex":"USD ([0-9]+)","group":1,"type":"number"},"sku":{"selector":"b","regex":"^sku-","replace":""}}}}"#
+    let cards = r#"{"cards":{"selector":"article","all":true,"type":"markdown"}}"#
+    [
+        Case { name:"small-text", args:["text","--html","<h1>Tea</h1><p>Ready</p>"] }
+        Case { name:"html-js", args:["html","--html","<p>Tea</p><script>document.querySelector('p').textContent='Ready'</script>"] }
+        Case { name:"links", args:["links","--html",move links] }
+        Case { name:"raw-attributes", args:["extract","--html",catalog.clone(),"--spec",move attrs,"--no-js"] }
+        Case { name:"catalog", args:["extract","--html",catalog.clone(),"--spec",move rows] }
+        Case { name:"markdown-fields", args:["extract","--html",move catalog,"--spec",move cards] }
+        Case { name:"sibling-query", args:["eval","--html",move list,"--script","document.querySelectorAll('b ~ i').length"] }
+        Case { name:"rounded-shadows", args:["screenshot","--html",move grid,"--viewport","1920x1080"] }
+    ]
+}
+
+priv fn run(path: str, example: Case) -> Option<(u64,Vec<u8>)> needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command(path)
+    for arg in example.args { std.sys.arg(mut cmd,arg) }
+    std.sys.timeout(mut cmd,30_000_000_000)
+    let start = std.sys.Clock.now()
+    let result = std.sys.run_bytes(cmd,8_388_608)?
+    let elapsed = std.sys.Clock.now() - start
+    if !(result.status is .Code { code:0 }) || result.stdout.is_empty() || result.truncated || result.timed_out || result.spawn.is_some() {
+        std.sys.Stdio.eprintln("${example.name} failed on $path (${std.text.show(result.status)}) ${std.text.from_utf8_lossy(result.stderr)}")
+        return .None
+    }
+    .Some((elapsed,move result.stdout))
+}
+
+priv fn compare(paths: Vec<str>, example: Case) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some((_,expected)) = run(paths[0],example)? else { return false }
+    let .Some((_,actual)) = run(paths[1],example)? else { return false }
+    if actual != expected {
+        std.sys.Stdio.eprintln("${example.name} differs between executables. Timing skipped.")
+        return false
+    }
+    let samples: Vec<Vec<u64>> = [[],[]]
+    for round in 0..11 {
+        for j in 0..2 {
+            let i = (round+j)%2
+            let .Some((ns,bytes)) = run(paths[i],example)? else { return false }
+            if bytes != expected {
+                std.sys.Stdio.eprintln("${example.name} output changed on ${paths[i]} during round $round.")
+                return false
+            }
+            samples[i].push(ns)
+        }
+    }
+    samples[0].sort()
+    samples[1].sort()
+    let before = samples[0][5].to_f64()
+    let after = samples[1][5].to_f64()
+    let ratio = std.text.fmt_f64_fixed(before / after,2)
+    std.sys.Stdio.write_out("${example.name}\t${expected.len()}\t${std.text.fmt_f64_fixed(before / 1e6,3)}\t${std.text.fmt_f64_fixed(after / 1e6,3)}\t${ratio}x\n")?
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let paths = std.os.args()
+    if paths.len() != 2 {
+        std.sys.Stdio.eprintln("Usage: cli-bench BASELINE CANDIDATE")
+        return 2
+    }
+    std.sys.Stdio.write_out("case\tbytes\tbaseline_ms\tcandidate_ms\tspeedup\n")?
+    let ok = true
+    for example in fixtures() { if !compare(paths,example)? { ok = false } }
+    if ok { 0 } else { 1 }
+}

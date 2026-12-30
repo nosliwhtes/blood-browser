@@ -1,0 +1,5 @@
+Package {
+    name: "cli_bench"
+    entry: "cli_bench.main"
+    caps: [.Clock, .Env, .Process, .Stdio]
+}

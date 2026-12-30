@@ -4,6 +4,7 @@ Workspace {
         "pkg/avif/probe"
         "pkg/raster/probe"
         "pkg/tls12/probe"
+        "bench/cli"
         "bench/js"
         "bench/js/dom"
         "bench/memory"

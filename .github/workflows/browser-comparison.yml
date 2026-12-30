@@ -1,0 +1,68 @@
+name: Browser comparison
+
+# Manual, read-only check. Both executables run on the same worker, on local HTML.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_BROWSER_NO_UPDATE_NOTIFIER: '1'
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [upstream, fork, tests]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.target == 'upstream' && '642b9154f5ab187614bbd0ca8c351cee68d9f80a' || github.sha }}
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: packaging/ci/install-runner-deps.sh clang lld fonts-liberation
+      - run: ./install.sh toolchain
+      - name: Test the changed packages and browser paths
+        if: matrix.target == 'tests'
+        run: |
+          ~/.blood/bin/blood test pkg/css pkg/html pkg/raster pkg/extract --timeout 120
+          ~/.blood/bin/blood test pkg/app/{tools_tests,tools_fieldset_tests,tool_locator_tests,extract_style_tests}.blood \
+            pkg/engine/web/{input_wait_tests,input_mouse_tests,input_controls_tests,input_typeahead_tests,control_key_tests,url_jis_tests,url_legacy_tests}.blood \
+            --timeout 120 --all-errors
+      - name: Build the browser
+        if: matrix.target != 'tests'
+        run: |
+          mkdir -p out
+          ~/.blood/bin/blood build app.main -o out/blood-browser
+      - uses: actions/upload-artifact@v7
+        if: matrix.target != 'tests'
+        with:
+          name: ${{ matrix.target }}
+          path: out/blood-browser
+          retention-days: 7
+          if-no-files-found: error
+      - name: Smoke test with JavaScript
+        if: matrix.target != 'tests'
+        run: node tests/smoke/smoke.mjs out/blood-browser --js
+
+  compare:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+      - run: ./install.sh toolchain
+      - run: ~/.blood/bin/blood build cli_bench.main -o out/cli-bench
+      - name: Compare output bytes and median elapsed times
+        run: |
+          chmod +x out/{upstream,fork}/blood-browser
+          out/cli-bench out/upstream/blood-browser out/fork/blood-browser
