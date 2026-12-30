@@ -613,6 +613,7 @@ priv fn stop_document(mut h: Host) {
     h.view.declared = .None
     if h.view.phase is .Complete | .Failed | .Empty { return }
     let doc = h.at
+    detach_image_loads(mut h, [doc])
     let ids: Vec<u64> = []
     h.loads.for_each { id, q =>
         if q.doc == doc && !(q.what is .Bound { .. } | .FontFile(_) | .FontIndex) { ids.push(id) }

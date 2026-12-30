@@ -262,6 +262,57 @@ test "nearby lazy image is not a load blocker until an eager consumer needs it" 
     assert h.active == 1 && h.view.pending == 1 && h.view.passive_images.len() == 0
 }
 
+test "stopping the frame that started a shared image still lets the parent finish" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.visuals = true
+    h.o.scripts = false
+    h.set_content("<iframe srcdoc=\"<img src='https://example.test/shared.svg'>\"></iframe>", "https://example.test/")
+    let id = net.ReqId { raw: h.io.next_id }
+    let ix = h.want_image("https://example.test/shared.svg")
+    assert h.documents() == 2 && h.active == 1 && h.view.pending == 2
+    h.enter(1)
+    stop_document(mut h)
+    h.enter(0)
+    assert h.active == 1 && h.view.pending == 1 && h.images[ix].users == [0]
+    h.on_event(.Done { id, bytes: std.bytes.of_str("<svg width='10' height='8'></svg>") })
+    assert h.images[ix].state is .Done && h.active == 0
+    assert h.view.phase is .Complete && h.view.pending == 0
+}
+
+test "document.open releases its last image request and a retry ignores the late reply" {
+    let h = Host.offline()?
+    defer h.close()
+    let url = "https://example.test/retry.png"
+    let old = h.want_image(url)
+    let id = net.ReqId { raw: h.io.next_id }
+    reopen(mut h)
+    assert h.active == 0 && h.images[old].state is .Failed && h.images[old].users.is_empty()
+    let fresh = h.want_image(url)
+    assert fresh != old && h.active == 1 && h.view.pending == 1
+    h.on_event(.Failed { id, kind: .Aborted, message: "old request" })
+    assert h.active == 1 && h.view.pending == 1 && h.images[fresh].state is .Loading
+    h.on_event(.Failed { id: net.ReqId { raw: h.io.next_id }, kind: .Aborted, message: "new request" })
+    assert h.active == 0 && h.view.pending == 0
+}
+
+test "a shared image cannot release an unrelated load after its other consumer reopens" {
+    let h = Host.offline()?
+    defer h.close()
+    let other = h.add_document(View.new(h.o, h.view.size))
+    let url = "https://example.test/shared.png"
+    let ix = h.want_image(url)
+    let id = net.ReqId { raw: h.io.next_id }
+    h.enter(other)
+    assert h.want_image(url) == ix
+    reopen(mut h)
+    let _ = h.want_image("https://example.test/other.png")
+    h.on_event(.Failed { id, kind: .Aborted, message: "shared image failed" })
+    assert h.view.pending == 1 && h.active == 1
+    h.enter(0)
+    assert h.view.pending == 0
+}
+
 test "settlement ignores idle documents, far timers and event sources" {
     let h = Host.offline()?
     defer h.close()

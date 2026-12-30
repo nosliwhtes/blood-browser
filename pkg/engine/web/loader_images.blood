@@ -304,6 +304,28 @@ priv fn want_picture(mut h: Host, url: str, priority: net.Priority, mode: net.Mo
     ix
 }
 
+/// Detach documents before cancelling their requests. Each image has one
+/// transport owner, but may still be delaying load in other documents.
+priv fn detach_image_loads(mut h: Host, docs: Vec<u32>) {
+    for doc in docs { h.view_at(doc) { v => v.passive_images.clear() } }
+    let loading: Vec<(u64, u32, u32)> = []
+    h.loads.for_each { id, p => if p.what is .Image(ix) { loading.push((id, ix, p.doc)) } }
+    for (id, ix, owner) in loading {
+        h.images[ix].users.retain { d => !docs.contains(d) }
+        if !docs.contains(owner) { continue }
+        if !h.images[ix].users.is_empty() {
+            let next = h.images[ix].users[0]
+            if h.loads.index_of_opt(id) is .Some(i) { h.loads.with_value_mut(i, { mut p => p.doc = next }) }
+        } else {
+            // The caller will cancel this request. Keep old references
+            // valid, but let a later consumer start a fresh request.
+            h.images[ix].state = .Failed
+            let key = base.own(h.images[ix].name())
+            if h.image_ix.lookup(key) == .Some(ix) { let _ = h.image_ix.remove(key) }
+        }
+    }
+}
+
 /// An image's bytes are here (or never will be: `None`). Reads its size; decoding waits for paint.
 priv fn image_arrived(mut h: Host, ix: u32, move bytes: Option<Vec<u8>>, content_type: str) {
     let picture: paint.Picture = .Broken

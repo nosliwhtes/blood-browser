@@ -290,6 +290,7 @@ pub fn Page.take_refresh(mut p: Page, doc: u32) -> Option<(f64, str)> {
 pub fn Page.commit_frame(mut p: Page, doc: u32, id: net.ReqId, referrer: str, move head: net.Head, start_ns: u64) -> u32 {
     if doc == 0 || doc >= p.host.documents() { return doc }
     let back = p.host.at
+    detach_image_loads(mut p.host, [doc])
     let gone: Vec<u64> = []
     p.host.loads.for_each { id, l => if l.doc == doc { gone.push(id) } }
     for id in gone {

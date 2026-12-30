@@ -337,6 +337,7 @@ priv fn close_window(mut h: Host, doc: u32) {
 priv fn retire_window(mut h: Host, context: u32) {
     let docs: Vec<u32> = []
     for d in 0..h.documents() { if !frame_view(h, d).retired && h.window_of(d) == context { docs.push(d) } }
+    detach_image_loads(mut h, docs)
     let gone: Vec<u64> = []
     h.loads.for_each { id, l => if docs.contains(l.doc) && !(l.what is .FontFile(_) | .FontIndex) { gone.push(id) } }
     for id in gone {
@@ -479,6 +480,7 @@ priv fn sweep_documents(mut p: Page) {
 
 priv fn hollow(mut p: Page, d: u32) {
     // An answer still on its way names its script or sheet by a place in lists that are about to go.
+    detach_image_loads(mut p.host, [d])
     let late: Vec<u64> = []
     p.host.loads.for_each { id, l => if l.doc == d && !(l.what is .FontFile(_) | .FontIndex) { late.push(id) } }
     for id in late {
@@ -522,5 +524,4 @@ priv fn hollow(mut p: Page, d: u32) {
     p.host.html_api.decodes.retain { w => w.doc != d }
     p.host.html_api.popovers.retain { w => w.doc != d }
     p.host.cssom.watchers.retain { w => w.doc != d }
-    for i in 0..p.host.images.len() { p.host.images[i].users.retain { u => u != d } }
 }

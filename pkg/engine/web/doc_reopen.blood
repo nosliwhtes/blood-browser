@@ -18,6 +18,7 @@ pub fn document_open(mut rt: js.Runtime) {
 
 priv fn reopen(mut h: Host) {
     let doc = h.at
+    detach_image_loads(mut h, [doc])
     let gone: Vec<u64> = []
     h.loads.for_each { id, l => if l.doc == doc && !(l.what is .FontFile(_) | .FontIndex | .Bound { .. }) { gone.push(id) } }
     for id in gone {
