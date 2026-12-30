@@ -1,5 +1,39 @@
 namespace layout
 
+test "elision can be the first request for the fallback space face" {
+    provide { std.sys.Host } {
+        // FIX_CFF from tools/fonts/make_fixtures.py has 'A' but no space.
+        let symbols = std.sys.Fs.read("tests/corpus/assets/symbols.otf")?
+        let lab = std.sys.Fs.read("tests/corpus/assets/web.ttf")?
+        let db = fonts.FontDb.new()
+        db.index_file("cubic.otf",symbols.len(),0,symbols)
+        db.index_file("lab.ttf",lab.len(),0,lab)
+        assert db.add_web(fonts.WebFace { family:"Symbols" },move symbols)
+        let p = page()
+        p.s.texts[0].families = ["Symbols","LabWeb"]
+        p.s.texts[0].white_space = .NoWrap
+        let s = style(.Block)
+        s.overflow_x = .Hidden
+        s.width = px(35.0)
+        s.text_overflow_ellipsis = true
+        let block = add(mut p,0,move s)
+        let _ = words(mut p,block,"AAAAAAAAAAAAAAAAAA")
+        // The sibling needs a system font before geometry. The first block
+        // only needs its system fallback when drawing the ellipsis.
+        let sibling = style(.Block)
+        sibling.text = 1
+        p.s.texts.push(text_style())
+        p.s.texts[1].families = ["Fix Cubic"]
+        let other = add(mut p,0,move sibling)
+        let _ = words(mut p,other,"A")
+        let opts = Options { viewport:base.Size { w:120.0,h:200.0 } }
+        let trial = run_until_fonts(p.doc,p.s,mut db,p.images,opts)
+        assert db.missing() == ["cubic.otf","lab.ttf"]
+        assert trial.is_some()
+        if move trial is .Some(tree) { assert !tree.elisions.is_empty() }
+    }
+}
+
 test "first layout defers only until the system font is available or fails" {
     provide { std.sys.Host } {
         let bytes = std.sys.Fs.read("tests/corpus/assets/web.ttf")?
