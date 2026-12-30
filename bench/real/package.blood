@@ -1,0 +1,6 @@
+Package {
+    name: "real_bench"
+    entry: "real_bench.main"
+    caps: [.Clock, .Env, .Process, .Stdio, .Fs]
+    deps: [Dep { name: "html" }, Dep { name: "extract" }]
+}

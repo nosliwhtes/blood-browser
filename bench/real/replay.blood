@@ -1,0 +1,75 @@
+/// Isolate the CPU and filesystem portion on one immutable copy of a site's
+/// HTML. Disable scripts and external resources. These are separate from live
+/// page timings: linked stylesheets and web fonts are intentionally absent.
+namespace real_bench
+
+priv struct Shot {
+    png: str = ""
+    ns: u64 = 0
+    index_us: u64 = 0
+    layout_us: u64 = 0
+}
+
+priv fn shot_data(body: str) -> Option<Shot> {
+    let data = std.json.Value.parse(body) ?? return .None
+    if number(data,"width") != 1280 || number(data,"height") != 720 { return .None }
+    let png = data.get_view("base64")?.as_str()?
+    if !png.starts_with("iVBORw0KGgo") { return .None }
+    let t = data.get_view("timings")?
+    .Some(Shot { png:png.clone(), index_us:number(t,"font index"), layout_us:number(t,"layout") })
+}
+
+priv fn capture(exe: str, home: str, page: str) -> Shot
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/timeout")
+    for arg in ["-k","2","18","/usr/bin/env","HOME=$home","XDG_CONFIG_HOME=$home/config",
+        "XDG_CACHE_HOME=$home/cache","BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1",exe.clone(),
+        "screenshot","--json","--timings","--no-js","--viewport","1280x720",
+        "--block","style","--block","script","--block","font","--block","image","--block","media","file://$page"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    let start = std.sys.Clock.now()
+    let result = std.sys.run_bytes(cmd,33_554_432)?
+    let ns = std.sys.Clock.now() - start
+    if !(result.status is .Code {code:0}) || result.truncated || result.timed_out || result.spawn.is_some() {
+        return Shot { ns }
+    }
+    let shot = shot_data(std.text.from_utf8_lossy(result.stdout)) ?? Shot {}
+    shot.ns = ns
+    move shot
+}
+
+priv fn replay(paths: Vec<str>, rounds: u64, folder: str) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let labels = ["upstream","fork","optimized"]
+    let keys = ["functions","rfc","w3","sqlite","html","python"]
+    let scratch = std.sys.Fs.resolve(".")?
+    let good = true
+    std.sys.Stdio.write_out("site\tround\tengine\tcache\twall_ms\tfont_index_us\tlayout_us\tparity\n")?
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let page = "$folder/$key.html"
+        if !std.sys.Fs.exists(page)? {
+            std.sys.Stdio.eprintln("Missing $page")
+            return 2
+        }
+        let expected = ""
+        for r in 0..rounds {
+            for k in 0..paths.len() {
+                let j = (k+r+i)%paths.len()
+                let dir = "$scratch/shot-${std.sys.Clock.now()}"
+                std.sys.Fs.create_dir_mode(dir,448)?
+                for cache in ["cold","warm"] {
+                    let shot = capture(paths[j],dir,page)?
+                    if expected.is_empty() { expected = shot.png.clone() }
+                    let status = if shot.png.is_empty() { "failed" } else if shot.png != expected { "different" } else { "exact" }
+                    if status != "exact" { good = false }
+                    let ms = std.text.fmt_f64_fixed(shot.ns.to_f64()/1e6,3)
+                    std.sys.Stdio.write_out("$key\t${r+1}\t${labels[j]}\t$cache\t$ms\t${shot.index_us}\t${shot.layout_us}\t$status\n")?
+                }
+                std.sys.Fs.remove_tree(dir)?
+            }
+        }
+    }
+    if good { 0 } else { 1 }
+}

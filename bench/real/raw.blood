@@ -1,0 +1,106 @@
+/// Live, script-free attribute extraction. Compare the same command and
+/// schema across Blood revisions. Keep duplicate links and DOM order.
+namespace real_bench
+
+priv struct RawTrial {
+    links: Vec<str> = []
+    ns: u64 = 0
+    first_byte: u64 = 0
+    wait: u64 = 0
+}
+
+priv fn raw_result(body: str, title: str, minimum: u64) -> Option<RawTrial> {
+    let payload = (try std.json.Value.parse(body)).ok()?
+    let status = payload.get_view("status")?.as_u64()?
+    if status < 200 || status >= 300 { return .None }
+    if !payload.get_view("title")?.as_str()?.ascii_lower_str().contains(title.ascii_lower_str()) { return .None }
+    let notes = payload.get_view("notes")?
+    if !notes.is_array() { return .None }
+    for i in 0..notes.len() {
+        let note = notes.at_view(i)?.as_str()?
+        if note.starts_with("gave up waiting") || note.starts_with("no time left") || note == "page did not settle" { return .None }
+    }
+    let timings = payload.get_view("timings")?
+    let trial = RawTrial {}
+    if timings.get_view("first byte") is .Some(t) { trial.first_byte = t.as_u64()? }
+    if timings.get_view("event wait") is .Some(t) { trial.wait = t.as_u64()? }
+    let urls = payload.get_view("data")?.get_view("urls")?
+    if !urls.is_array() || urls.len() < minimum { return .None }
+    for i in 0..urls.len() { trial.links.push(urls.at_view(i)?.as_str()?) }
+    .Some(move trial)
+}
+
+priv fn raw_visit(path: str, url: str, title: str, minimum: u64) -> RawTrial
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let spec = r#"{"urls":{"selector":"a[href]","attr":"href","all":true}}"#
+    let cmd = std.sys.command(path)
+    for arg in ["extract","--no-js","--json","--timings","--timeout","15000","--spec",spec,url.clone()] {
+        std.sys.arg(mut cmd,arg)
+    }
+    // Let the browser enforce its job deadline. A per-process timeout adds
+    // polling time to the measurement on the pinned compiler.
+    let start = std.sys.Clock.now()
+    let result = std.sys.run_bytes(cmd,8_388_608)?
+    let ns = std.sys.Clock.now() - start
+    if !(result.status is .Code { code:0 }) || result.truncated || result.timed_out || result.spawn.is_some() {
+        return RawTrial { ns }
+    }
+    let body = std.text.from_utf8(result.stdout) ?? return RawTrial { ns }
+    let trial = raw_result(body,title,minimum) ?? RawTrial {}
+    trial.ns = ns
+    move trial
+}
+
+priv fn raw_parity(trials: Vec<RawTrial>) -> str {
+    if trials.len() < 2 { return "incomplete" }
+    for trial in trials { if trial.links.is_empty() { return "incomplete" } }
+    for i in 1..trials.len() { if trials[i].links != trials[0].links { return "different" } }
+    "exact"
+}
+
+pub fn raw(paths: Vec<str>, rounds: u64) -> u8
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if paths.len() < 2 || paths.len() > 3 || rounds == 0 { return 2 }
+    let labels = ["upstream","fork","improved"]
+    let sites: Vec<(str,str,str,u64)> = [
+        ("functions","https://docs.python.org/3/library/functions.html","Built-in Functions",100)
+        ("rfc","https://www.rfc-editor.org/rfc/rfc9110.html","HTTP Semantics",100)
+        ("w3","https://www.w3.org/TR/css-color-4/","CSS Color Module Level 4",100)
+        ("sqlite","https://www.sqlite.org/lang.html","SQLite",20)
+        ("html","https://en.wikipedia.org/wiki/HTML","HTML - Wikipedia",100)
+        ("python","https://www.python.org/","Python.org",30)
+    ]
+    std.sys.Stdio.write_out("site\tround\tengine\tms\tfirst_byte_us\tevent_wait_us\tlinks\tparity\n")?
+    let ok = true
+    for round in 0..rounds {
+        for i in 0..sites.len() {
+            let (name,url,title,minimum) = sites[i]
+            let trials: Vec<RawTrial> = []
+            for j in 0..paths.len() {
+                let which = (round+i+j)%paths.len()
+                trials.push(raw_visit(paths[which],url,title,minimum)?)
+            }
+            let parity = raw_parity(trials)
+            if parity != "exact" { ok = false }
+            for j in 0..trials.len() {
+                let engine = labels[(round+i+j)%paths.len()]
+                let t: view RawTrial = trials[j]
+                let ms = std.text.fmt_f64_fixed(t.ns.to_f64()/1e6,3)
+                std.sys.Stdio.write_out("$name\t${round+1}\t$engine\t$ms\t${t.first_byte}\t${t.wait}\t${t.links.len()}\t$parity\n")?
+            }
+        }
+    }
+    if ok { 0 } else { 1 }
+}
+
+test "live attribute timings require complete, ordered and identical links" {
+    let json = r#"{"status":200,"title":"Test page","notes":[],"timings":{},"data":{"urls":["a","b","a"]}}"#
+    let .Some(trial) = raw_result(json,"TEST",3) else { assert false; return }
+    assert raw_parity([trial.clone(),trial.clone()]) == "exact"
+    assert raw_parity([trial.clone(),RawTrial { links:["a","a","b"] }]) == "different"
+    assert raw_parity([trial.clone(),trial.clone(),RawTrial {}]) == "incomplete"
+    assert raw_result(json,"Challenge",3).is_none()
+    assert raw_result(json,"Test",4).is_none()
+    assert raw_result(json.replace("200","404"),"Test",3).is_none()
+    assert raw_result(json.replace("[]","[\"page did not settle\"]"),"Test",3).is_none()
+}

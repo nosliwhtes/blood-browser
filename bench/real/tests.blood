@@ -1,0 +1,31 @@
+namespace real_bench
+
+test "live validation requires body content and a complete successful navigation" {
+    let page = "<p>Alpha beta gamma delta one two three four five six seven eight nine ten eleven twelve.</p>"
+    let a = Visit {}
+    inspect_dom("<script>alpha</script><style>alpha{color:red}</style>Connection error","alpha",mut a)
+    assert a.status == "missing-marker"
+    let b = Visit {}
+    inspect_dom(page,"alpha",mut b)
+    assert b.status == "ok" && similarity(b,b) == 1.0
+    assert similarity(a,b) == 0.0
+    let payload = "{\"content\":\"$page\",\"notes\":[],\"status\":200}"
+    let good = Visit {}
+    inspect_result(payload,"alpha",mut good)
+    assert similarity(good,b) == 1.0
+    for bad in [payload.replace("200","429"),payload.replace("[]","[\"gave up waiting for the page to load\"]"),"not json"] {
+        let missing = Visit {}
+        inspect_result(bad,"alpha",mut missing)
+        assert similarity(missing,b) == 0.0
+    }
+}
+
+test "a truncated vocabulary is not a match even when every remaining word agrees" {
+    let a = Visit {}
+    let b = Visit {}
+    let prefix = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+    inspect_dom("<p>$prefix</p>","alpha",mut a)
+    inspect_dom("<p>$prefix mike november oscar papa quebec romeo sierra tango uniform victor whiskey</p>","alpha",mut b)
+    assert a.status == "ok" && b.status == "ok"
+    assert similarity(a,b) < 0.7 && similarity(b,a) == similarity(a,b)
+}
