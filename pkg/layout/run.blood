@@ -21,7 +21,7 @@ priv fn solve_tree(doc: dom.Document, parent: base.NodeId, styles: css.Styles, m
 /// constraints or publishing a tree that the caller would immediately discard.
 pub fn run_until_fonts(doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, replaced: Map<u32, Replaced>, o: Options) -> Option<Tree> {
     let (c,root) = prepare_tree(doc,doc.root,styles,mut db,replaced,o,[],false,base.NO_NODE)
-    if db.has_pending_system_fonts() { return .None }
+    if !c.separate_space_face && db.has_pending_system_fonts() { return .None }
     .Some(finish_tree(move c,root,styles,mut db,replaced))
 }
 

@@ -241,6 +241,9 @@ pub struct Ctx {
     priv previous:Vec<Retained> = []
     /// Keep this solve's inputs for the next one.
     priv keep:bool = false
+    /// Elision can be the first use of a space face distinct from the one
+    /// measured for the line. Finish the pass to discover those requests.
+    priv separate_space_face:bool = false
     /// The rest of the last tree, until preparation is over.
     priv old:Vec<Tree> = []
     /// By text style: 1 when its fonts are those of the last solve, 2 when they may not be.

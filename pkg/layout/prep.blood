@@ -197,6 +197,7 @@ pub fn Ctx.ready_from(mut c:Ctx,mut db:fonts.FontDb,i:u32,t:css.TextStyle) {
     let primary = db.primary_face(query,t.lang)
     let strut = db.css_instance(primary,if t.optical_sizing { css_size } else { 0.0 },t.variations)
     let face = if db.has_glyph(strut,32) { strut } else { pick_face(mut db,t,32) }
+    if face != strut { c.separate_space_face = true }
     let size = adjusted_size(mut db,t,strut,strut)
     let m = db.metrics(strut,size)
     // The heights of the font go by the size before its last truncation: Lato is 14 above the line at 13.68px, not 13.
