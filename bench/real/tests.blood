@@ -1,5 +1,12 @@
 namespace real_bench
 
+test "an isolated rerun only visits a known site" {
+    assert selected("").len() == sites().len()
+    let subset = selected("react")
+    assert subset.len() == 1 && subset[0].url == "https://react.dev/"
+    assert selected("https://unknown.invalid/").is_empty()
+}
+
 test "live validation requires body content and a complete successful navigation" {
     let page = "<p>Alpha beta gamma delta one two three four five six seven eight nine ten eleven twelve.</p>"
     let a = Visit {}

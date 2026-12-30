@@ -131,12 +131,19 @@ priv fn similarity(a: Visit, b: Visit) -> f64 {
     common.to_f64() / std.num.max(a.vocab.len(),b.vocab.len()).to_f64()
 }
 
+priv fn selected(key: str) -> Vec<Site> {
+    if key.is_empty() { return sites() }
+    for s in sites() { if s.key == key { return [s.clone()] } }
+    []
+}
+
 priv fn live(paths: Vec<str>, rounds: u64, scratch: str, control: bool, sessions: bool = false) -> u8
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let names = ["upstream","fork","chromium","optimized"]
     let pages: Vec<Site> = if control {
         [Site { key:"startup", marker:"controls", url:"data:text/html,%3Ch1%3EControls%3C/h1%3E%3Cp%3EOne%20two%20three%20four%20five%20six%20seven%20eight%20nine%20ten%20eleven%20twelve.%3C/p%3E" }]
-    } else { sites() }
+    } else { selected(std.sys.Env.var("BLOOD_BENCH_SITE") ?? "") }
+    if pages.is_empty() { std.sys.Stdio.eprintln("Unknown BLOOD_BENCH_SITE. Use a site key from main.blood."); return 2 }
     let failed: u64 = 0
     std.sys.Stdio.write_out("site\tround\tengine\twall_ms\tstatus\tbytes\twords\tshared\tmatched\tpending\tstages_us\n")?
     for round in 0..rounds {

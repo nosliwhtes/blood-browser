@@ -77,6 +77,11 @@ The local WebDriver HTTP responses must succeed. They do not report the
 website HTTP status or pending requests. The same content checks apply.
 The temporary homes may contain browsing data and should stay private.
 
+To diagnose one site separately, set `BLOOD_BENCH_SITE` to its key from
+[main.blood](main.blood), for example `BLOOD_BENCH_SITE=react`. This limits
+only the live and session modes. Use a separate output file to keep the
+original failures and avoid mixing different workloads.
+
 ## Reading the results
 
 **Live.** The nine URLs and required content markers are in
