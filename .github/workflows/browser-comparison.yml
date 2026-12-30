@@ -3,6 +3,12 @@ name: Browser comparison
 # Manual, read-only check. Both executables run on the same worker, on local HTML.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Choose a full comparison or verify only the changed code
+        type: choice
+        options: [comparison, verify, tests, fork]
+        default: comparison
 
 permissions:
   contents: read
@@ -17,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [upstream, fork, tests]
+        target: ${{ fromJSON(inputs.target == 'verify' && '["fork","tests"]' || inputs.target == 'tests' && '["tests"]' || inputs.target == 'fork' && '["fork"]' || '["upstream","fork","tests"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,7 +37,7 @@ jobs:
         run: |
           ~/.blood/bin/blood test bench/real bench/site_report pkg/css pkg/html pkg/raster pkg/extract pkg/layout pkg/fonts \
             pkg/net/font_sample_tests.blood pkg/netio/io_tests.blood --timeout 120 --all-errors
-          ~/.blood/bin/blood test pkg/app/{tools_tests,tools_fieldset_tests,tool_locator_tests,extract_style_tests}.blood \
+          ~/.blood/bin/blood test pkg/app/{tools_tests,tools_fieldset_tests,tool_locator_tests,extract_style_tests,cdp_nav_tests,navigation_timeout_tests}.blood \
             pkg/engine/web/{input_wait_tests,input_mouse_tests,input_controls_tests,input_typeahead_tests,control_key_tests,url_jis_tests,url_legacy_tests,loader_tests}.blood \
             --timeout 120 --all-errors
       - name: Build the browser
@@ -51,6 +57,7 @@ jobs:
         run: node tests/smoke/smoke.mjs out/blood-browser --js
 
   compare:
+    if: inputs.target == 'comparison'
     needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 15
