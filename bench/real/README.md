@@ -1,10 +1,10 @@
 # Real-page benchmarks
 
-This Blood program compares three Blood Browser revisions and Chromium.
-The live test answers a specific question. Starting with a fresh profile,
-how long does one command take to return the DOM of a public page?
-It includes startup, network, scripts, serialization and process exit.
-It does not measure first paint or navigation in a running browser.
+These Blood benchmarks compare three Blood Browser revisions and Chromium.
+The live test measures a fresh process from launch to exit, including
+network, scripts and DOM output. The session test measures navigation
+and page source retrieval in an already-open tab. Neither measures first
+paint. See the [published results](../../docs/LIVE_PERFORMANCE.md).
 
 ## Reproduce on Linux
 
@@ -42,6 +42,40 @@ unique directories for profiles, then removes just those directories.
 Omit the last path for a pilot run. Valid round counts are 1 through 10.
 Live and raw runs contact public sites and their resources. Run them
 sparingly. No recorded HTML, account data or cookies belong in the repository.
+
+## Reusing a browser
+
+Use ChromeDriver matching your Chromium build and `/usr/bin/curl`.
+From the same measurement directory, start four **local** drivers with
+separate empty homes. These ports must be free. Do not expose the drivers
+to other machines. Run the following in a subshell so the trap stops
+only the processes started here.
+
+```sh
+(
+  d=$(mktemp -d "$PWD/driver.XXXXXXXX")
+  mkdir "$d/base" "$d/prior" "$d/chrome" "$d/new"
+  unset XDG_CONFIG_HOME XDG_CACHE_HOME
+  export BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1
+  HOME="$d/base" "$original" serve --webdriver --host 127.0.0.1 --port 47151 & a=$!
+  HOME="$d/prior" "$initial" serve --webdriver --host 127.0.0.1 --port 47152 & b=$!
+  HOME="$d/chrome" chromedriver --port=47153 & c=$!
+  HOME="$d/new" "$optimized" serve --webdriver --host 127.0.0.1 --port 47154 & e=$!
+  trap 'kill "$a" "$b" "$c" "$e" 2>/dev/null || true' EXIT
+  sleep 1
+  CHROMIUM_BIN="$chromium" ../real-bench session 4 47151 47152 47153 47154 > session.tsv
+)
+```
+
+The same tab in each session handles all nine URLs across all rounds.
+The first navigation is included. Subsequent visits may reuse HTTP caches,
+connections, fonts and cookies. A normal WebDriver page load has an 18 s
+deadline. Each timed pair includes two local curl invocations, one to
+navigate and one to read the page source. Creation, viewport setup,
+verification of a 1280 × 720 inner window, and teardown are outside timing.
+The local WebDriver HTTP responses must succeed. They do not report the
+website HTTP status or pending requests. The same content checks apply.
+The temporary homes may contain browsing data and should stay private.
 
 ## Reading the results
 
@@ -100,3 +134,16 @@ will differ from a live site with all its external resources.
 Each mode prints tab-separated rows and returns a nonzero status if any
 group fails validation. Keep the failed rows. Report per-site medians over
 matched rounds, and give each site equal weight when aggregating speedups.
+
+## Build the report
+
+From the repository root, use the following to render the published data
+as a self-contained HTML page. To summarize a new run, set `d=out/measure`
+after building. The last three inputs are optional in the order shown.
+
+```sh
+blood build site_report.main -o out/site-report
+blood test bench/site_report --release
+d=bench/real/results
+out/site-report "$d/live.tsv" "$d/raw.tsv" "$d/replay.tsv" "$d/startup.tsv" "$d/session.tsv" > out/performance.html
+```

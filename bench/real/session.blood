@@ -1,0 +1,96 @@
+/// Compare the same two WebDriver commands in already-open sessions. Each
+/// local driver must be started separately with an isolated temporary home.
+namespace real_bench
+
+priv fn driver_request(url: str, method: str, body: str = "") -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for arg in ["-q","--silent","--fail","--noproxy","*","--max-time","22","--request",method.clone()] {
+        std.sys.arg(mut cmd,arg)
+    }
+    if !body.is_empty() {
+        std.sys.arg(mut cmd,"--header")
+        std.sys.arg(mut cmd,"Content-Type: application/json")
+        std.sys.arg(mut cmd,"--data-raw")
+        std.sys.arg(mut cmd,body)
+    }
+    std.sys.arg(mut cmd,url)
+    let r = (try std.sys.run_bytes(cmd,33_554_432)).ok()?
+    if !(r.status is .Code {code:0}) || r.timed_out || r.truncated || r.spawn.is_some() { return .None }
+    (try std.text.from_utf8(r.stdout)).ok()
+}
+
+priv fn session_address(port: str, reply: str) -> Option<str> {
+    let p = std.num.parse_u64(port) ?? return .None
+    if p == 0 || p > 65535 { return .None }
+    let root = (try std.json.Value.parse(reply)).ok()?
+    let id = root.get_view("value")?.get_view("sessionId")?.as_str()?
+    if id.len() == 0 || id.len() > 128 { return .None }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') { return .None }
+    }
+    .Some("http://127.0.0.1:$p/session/$id")
+}
+
+priv fn open_session(port: str, chromium: bool) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let p = std.num.parse_u64(port) ?? return .None
+    if p == 0 || p > 65535 { return .None }
+    let config = r#"{"capabilities":{"alwaysMatch":{"browserName":"chrome","pageLoadStrategy":"normal","timeouts":{"pageLoad":18000},"goog:chromeOptions":{"args":["--window-size=1280,720","--headless=new","--disable-background-networking","--disable-default-apps","--no-first-run"]}}}}"#
+    if chromium {
+        let path = std.sys.Env.var("CHROMIUM_BIN")?
+        if !path.starts_with("/") { return .None }
+        config = config.replace("\"args\":","\"binary\":${std.json.encode(path)},\"args\":")
+    }
+    let reply = driver_request("http://127.0.0.1:$p/session","POST",config)?
+    session_address(port,reply)
+}
+
+priv fn viewport(base: str, chromium: bool) -> bool needs { std.sys.Process } {
+    // Chromium treats --window-size as the outer window including the toolbar.
+    if chromium {
+        let metrics = r#"{"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":1280,"height":720,"deviceScaleFactor":1,"mobile":false}}"#
+        if driver_request("$base/goog/cdp/execute","POST",metrics).is_none() { return false }
+    }
+    let query = r#"{"script":"return [window.innerWidth,window.innerHeight]","args":[]}"#
+    let reply = driver_request("$base/execute/sync","POST",query) ?? return false
+    let root = std.json.Value.parse(reply) ?? return false
+    let v = root.get_view("value") ?? return false
+    v.is_array() && v.len() == 2 && (v.at_view(0) ?? return false).as_u64() == .Some(1280) && (v.at_view(1) ?? return false).as_u64() == .Some(720)
+}
+
+priv fn navigate(base: str, site: Site) -> Visit needs { std.sys.Process, std.sys.Clock } {
+    let body = "{\"url\":${std.json.encode(site.url)}}"
+    let start = std.sys.Clock.now()
+    let nav = driver_request("$base/url","POST",body)
+    let result: Option<str> = if nav.is_some() { driver_request("$base/source","GET") } else { .None }
+    let v = Visit { ms:(std.sys.Clock.now()-start).to_f64()/1e6, status:"navigation" }
+    let ack = std.json.Value.parse(nav ?? return v) ?? return v
+    let .Some(.Null) = ack.get_view("value") else { return v }
+    v.status = "source"
+    let root = std.json.Value.parse(result ?? return v) ?? return v
+    let content = root.get_view("value") ?? return v
+    inspect_dom(content.as_str() ?? "",site.marker,mut v)
+    move v
+}
+
+priv fn session_runs(ports: Vec<str>, rounds: u64) -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let sessions: Vec<str> = []
+    let ready = for i in 0..ports.len() {
+        let .Some(base) = open_session(ports[i],i == 2) else { break false }
+        sessions.push(base.clone())
+        if !viewport(base,i == 2) { break false }
+    } else { true }
+    if !ready { std.sys.Stdio.eprintln("Check driver ports, CHROMIUM_BIN and the 1280x720 viewport. Opened ${sessions.len()} sessions.") }
+    let result = try { if ready { live(sessions,rounds,"",false,true)? } else { 2 } }
+    for base in sessions { let _ = driver_request(base,"DELETE") }
+    result?
+}
+
+test "session addresses must stay on the specified local port" {
+    let payload = r#"{"value":{"sessionId":"72c-a136"}}"#
+    assert session_address("9515",payload) == .Some("http://127.0.0.1:9515/session/72c-a136")
+    for invalid in ["0","70000","80@host","9515/"] { assert session_address(invalid,payload).is_none() }
+    assert session_address("9515",payload.replace("72c-a136","../url")).is_none()
+    assert session_address("9515","{}").is_none()
+}

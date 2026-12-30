@@ -1,0 +1,184 @@
+namespace site_report
+
+priv fn css() -> str {
+    """
+    :root{--paper:#f6f6f2;--line:#d6d9d7;--ink:#16252b;--soft:#49616b;--ruby:#b82e46;--up:#758a93;--prior:#344c59;--chrome:#44807c;--win:#066452;--loss:#a3441d;--mono:ui-monospace,Menlo,Consolas,monospace}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums}
+    main{width:min(1160px,93vw);margin:auto;padding:28px 0 46px}
+    a{color:inherit;text-underline-offset:4px}
+    header,nav,.cap,.end{display:flex;gap:16px;align-items:center;justify-content:space-between}
+    header{padding-bottom:18px;border-bottom:1px solid var(--line)}
+    .brand,.kicker,.index,th,.end{font:600 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:.09em}
+    .brand{display:flex;align-items:center;gap:10px;font-size:13px}
+    .brand svg{width:34px;height:30px}
+    nav{font-size:13px;gap:25px}
+    nav a{color:var(--soft);text-decoration:none}
+    nav a:hover,nav a:focus{color:var(--ruby);text-decoration:underline}
+    .intro{padding:44px 0 30px}
+    h1,h2,h3,p{margin:0}
+    h1{font-size:clamp(32px,5vw,60px);line-height:1.08;letter-spacing:-.058em;font-weight:680}
+    .intro p{margin-top:16px;max-width:770px;font-size:17px;color:var(--soft)}
+    .strip{display:grid;grid-template-columns:repeat(3,1fr);border-radius:12px;background:#182f38;color:white;padding:25px 0}
+    .fact{padding:0 clamp(20px,3vw,38px);border-left:1px solid #49616b}
+    .fact:first-child{border:none}
+    .kicker{color:#c2d3d7}
+    .score{font-size:clamp(36px,4vw,54px);font-weight:630;line-height:1.12;letter-spacing:-.056em;margin:7px 0 5px}
+    .fact:last-child .score{color:#8fdad0}
+    .fact small{font-size:13px;color:#e0ebeb}
+    .readme,.meta,.limits{color:var(--soft);font-size:13px}
+    .readme{margin:13px 0 0}
+    section{margin-top:44px;scroll-margin-top:16px}
+    .cap{align-items:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+    h2{font-size:clamp(23px,3vw,30px);letter-spacing:-.042em;font-weight:660;line-height:1.2}
+    .index{display:inline-block;color:var(--ruby);font-size:13px;margin-right:15px;vertical-align:middle}
+    .meta{font-family:var(--mono);font-size:12px}
+    .dek{color:var(--soft);font-size:15px;max-width:910px}
+    .totals{display:flex;flex-wrap:wrap;gap:7px 18px;font-size:13px;padding:13px 0 15px}
+    .totals b{font-size:15px;font-weight:680}
+    .faster{color:var(--win)} .slower{color:var(--loss)}
+    .sheet{overflow:hidden;border-radius:10px;border:1px solid var(--line);background:#fff}
+    table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:14px}
+    th,td{padding:13px 16px}
+    thead{background:#e9edeb;color:#42585d}
+    th:first-child{width:22%}
+    th.last{width:13%}
+    tbody th{letter-spacing:-.02em;text-transform:none;font:600 14px/1.35 system-ui,sans-serif}
+    tbody tr{border-top:1px solid #e5e8e7}
+    tbody tr:hover{background:#fbfaf5}
+    tbody th small{display:block;font-size:11px;font-weight:450;letter-spacing:0;color:var(--soft);margin-top:4px}
+    .e0{--tone:var(--up)} .e1{--tone:var(--prior)} .e2{--tone:var(--ruby)} .e3{--tone:var(--chrome)}
+    .e2{background:#b82e4606;font-weight:650;color:#9b1934}
+    thead th[class^=e]:before{content:'';display:inline-block;width:8px;height:8px;background:var(--tone);border-radius:2px;margin-right:6px}
+    .measure{display:flex;align-items:center;gap:10px}
+    .track{display:block;flex:1;background:#e9eeed;height:6px;border-radius:4px;overflow:hidden}
+    .track i{display:block;background:var(--tone);height:100%;border-radius:4px}
+    .val{width:56px;text-align:right;white-space:nowrap}
+    .delta{font-weight:650;text-align:right;white-space:nowrap}
+    .last{text-align:right}
+    .limits{margin-top:11px}
+    details{margin-top:14px;padding:11px 15px;border-left:3px solid var(--line);font-size:14px;background:#fff}
+    summary{cursor:pointer;font-weight:620}
+    .notes{border-top:1px solid var(--line);padding-top:26px}
+    .notes h2{font-size:23px}
+    .notes>div{display:grid;grid-template-columns:1fr 1fr;gap:18px 42px;margin-top:20px}
+    h3{font-size:14px;font-weight:670;margin-bottom:4px}
+    .notes p{font-size:14px;color:var(--soft)}
+    .end{margin-top:30px;padding-top:14px;border-top:1px solid var(--line);color:var(--soft);letter-spacing:.03em;flex-wrap:wrap;font-size:10px}
+    code{font-family:var(--mono);font-size:.93em}
+    .visually-hidden{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+    @media(max-width:960px){th,td{padding:10px}.measure{gap:6px}th{letter-spacing:0}.fact{padding:0 20px}}
+    @media(max-width:760px){main{width:92vw;padding-top:18px}.intro{padding:30px 0 20px}.intro p{font-size:15px}.strip{grid-template-columns:1fr;padding:4px 18px}.fact{border-left:0;border-top:1px solid #49616b;padding:14px 0;display:grid;grid-template-columns:1fr auto;gap:2px 8px}.score{grid-row:1/3;grid-column:2;font-size:32px;line-height:1;align-self:center}.fact small{font-size:12px}.kicker{font-size:10px}nav{gap:14px}nav a:nth-child(2){display:none}section{margin-top:30px}.sheet{background:none;border:none;border-radius:0}table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}tbody tr{display:grid;grid-template-columns:1fr auto;background:white;border-radius:8px;border:1px solid var(--line);margin-bottom:10px;padding:14px 16px;gap:7px}tbody th,.delta,td{padding:0}tbody th{width:auto!important;grid-row:1;grid-column:1;padding-bottom:5px;font-size:15px}.delta{grid-row:1;grid-column:2}.delta:after{content:' vs prior';font-weight:400;font-size:11px}td[class^=e]{grid-column:1/3;display:grid;grid-template-columns:93px 1fr;align-items:center;font-size:13px}td[class^=e]:before{content:attr(data-name);font-size:12px}.e2{background:transparent}.notes>div{grid-template-columns:1fr}.brand{font-size:11px}.brand svg{width:28px}.meta{font-size:11px}}
+    @media(max-width:760px){main{width:92%}thead{width:1px}tbody th{overflow-wrap:anywhere}.val{width:78px}.val:after{content:' ms';font-size:11px;font-weight:450}.end,details{overflow-wrap:anywhere}.brand{gap:6px}}
+    @media(max-width:500px){header{flex-wrap:wrap;gap:8px}nav{flex-wrap:wrap}nav a{white-space:nowrap}}
+    @media(max-width:360px){nav{gap:8px;font-size:11px}.brand{letter-spacing:.02em}.score{font-size:26px}.fact small{font-size:11px}.intro{padding-top:21px}tbody tr{padding:12px}}
+    @media print{body{background:white}main{width:100%;padding-top:0}*{print-color-adjust:exact}nav{display:none}section{break-inside:avoid}th,td{padding:8px}.intro{padding:20px 0}.strip{padding:16px 0}}
+    """
+}
+
+priv fn value(x: f64, digits: u64) -> str {
+    std.text.fmt_f64_fixed(x,digits)
+}
+
+priv fn multiplier(x: f64) -> str {
+    if x <= 0.0 { return "—" }
+    "${value(x,2)}×"
+}
+
+priv fn fact(title: str, who: str, amount: f64) -> str {
+    "<div class='fact'><div class='kicker'>$title</div><div class='score'>${multiplier(amount)}</div><small>$who</small></div>"
+}
+
+priv fn delta(a: f64,b: f64) -> str {
+    let p = 100.0*(b-a)/a
+    if p == 0.0 { return "<td class='delta'>0%</td>" }
+    let tone = if p < 0.0 { "faster" } else { "slower" }
+    let symbol = if p < 0.0 { "−" } else { "+" }
+    let abs = if p < 0.0 { -p } else { p }
+    let digits = if abs < 0.05 { "&lt;0.1" } else { value(abs,1) }
+    "<td class='delta $tone'>$symbol$digits%</td>"
+}
+
+priv fn cell(i: u64,n: f64,maximum: f64) -> str {
+    let name = engine_name(i)
+    if n == 0.0 { return "<td class='e$i' data-name='$name'>—</td>" }
+    let width = value(100.0*n/maximum,2)
+    "<td class='e$i' data-name='$name'><div class='measure'><span aria-hidden='true' class='track'><i style='width:$width%'></i></span><span class='val'>${value(n,1)}</span></div></td>"
+}
+
+priv fn counts(g: Group, against: u64) -> str {
+    let wins: u64 = 0
+    let losses: u64 = 0
+    for s in g.sites {
+        if s.n < 2 { continue }
+        if s.times[2] < s.times[against] { wins += 1 }
+        else if s.times[2] > s.times[against] { losses += 1 }
+    }
+    let ties = g.qualified - wins - losses
+    let tied = if ties > 0 { ", $ties tied" } else { "" }
+    let label = if against == 0 { "upstream" } else if against == 1 { "prior fork" } else { "Chromium" }
+    "<span>vs $label <b>${multiplier(ratio(g,against))}</b> · <span class='faster'>$wins faster</span>, <span class='slower'>$losses slower</span>$tied</span>"
+}
+
+priv fn comparisons(g: Group) -> str {
+    let out = "<div class='totals'>${counts(g,1)}${counts(g,0)}"
+    if !g.blood_only { out.push(counts(g,3)) }
+    out.push("</div>")
+    move out
+}
+
+priv fn section(g: Group) -> str {
+    let raw = g.blood_only
+    let slug = if g.session { "sessions" } else if raw { "links" } else { "pages" }
+    let index = if g.session { "05" } else if raw { "02" } else { "01" }
+    let title = if g.session { "Reused WebDriver sessions" } else if raw { "Link extraction" } else { "Live page loads" }
+    let intro = if raw {
+        "Blood fetched each live page with JavaScript off. All three versions had to return the same links in the same order, including duplicates."
+    } else if g.session {
+        "Each browser reused one session and tab across rounds at a verified 1280 × 720 viewport. Timing starts after browser setup and includes the first cold navigation. Two local curl calls navigate with the W3C WebDriver <code>normal</code> page load strategy and fetch the page source with <code>GET /source</code>."
+    } else {
+        "Each visit starts a fresh browser process with an empty profile. Timings include startup, network, page processing and output transfer."
+    }
+    let expected = g.sites.len()*g.runs
+    let out = "<section id='$slug'><div class='cap'><h2><span class='index'>$index</span>$title</h2><span class='meta'>${g.used} / $expected matched rounds</span></div><p class='dek'>$intro</p>"
+    out.push(comparisons(g))
+    out.push(results_table(g,title,raw))
+    let extra = if raw { "Link counts come from exact matches." }
+        else if g.session { "The same content checks apply as for fresh processes. WebDriver supplies neither the page’s HTTP status nor pending request counts for either browser. These timings are separate from the headline ratios." }
+        else { "${g.pending} of ${g.used*3} matched Blood visits reported outstanding requests at load. Chromium does not report this field." }
+    out.push("<p class='limits'>Shorter bars mean less time. Each row has its own scale. $extra</p>")
+    out.push(problems(g))
+    out.push("</section>")
+    move out
+}
+
+priv fn results_table(g: Group,title: str,show_links: bool) -> str {
+    let out = ""
+    let order: Vec<u64> = if g.blood_only { [0,1,2] } else { [3,0,1,2] }
+    out.push("<div class='sheet'><table><caption class='visually-hidden'>$title, median wall time in milliseconds. Change is optimized time relative to the prior fork.</caption><thead><tr><th scope='col'>Page · ms</th>")
+    for i in order { out.push("<th class='e$i' scope='col'>${engine_name(i)}</th>") }
+    out.push("<th class='last' scope='col'>Δ vs prior</th></tr></thead><tbody>")
+    for s in g.sites {
+        let data = "${s.n} of ${g.runs} rounds"
+        if show_links && s.n > 0 {
+            let count = if s.first == s.last { "${s.first}" } else { "${s.first}–${s.last}" }
+            data.push(" · $count links")
+        }
+        out.push("<tr><th scope='row'>${site_name(s.key)}<small>$data</small></th>")
+        let hi: f64 = 0.0
+        for x in s.times { if x > hi { hi = x } }
+        for i in order { out.push(cell(i,s.times[i],hi)) }
+        if s.n < 2 { out.push("<td class='delta'>—</td>") } else { out.push(delta(s.times[1],s.times[2])) }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table></div>")
+    move out
+}
+
+priv fn problems(g: Group) -> str {
+    let out = ""
+    if !g.problems.is_empty() {
+        out.push("<details open><summary>Excluded rounds · ${g.problems.len()}</summary><ul>${std.text.join(g.problems,"")}</ul></details>")
+    }
+    move out
+}

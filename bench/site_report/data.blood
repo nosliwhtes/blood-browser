@@ -1,0 +1,229 @@
+namespace site_report
+
+priv struct Sample {
+    site: str
+    round: u64
+    engine: u64
+    duration: f64
+    count: u64
+    problem: str
+    pending: bool
+}
+
+priv struct Site {
+    key: str
+    n: u64 = 0
+    times: Vec<f64> = []
+    first: u64 = 0
+    last: u64 = 0
+}
+
+priv struct Group {
+    blood_only: bool
+    runs: u64
+    session: bool = false
+    sites: Vec<Site> = []
+    used: u64 = 0
+    pending: u64 = 0
+    qualified: u64 = 0
+    problems: Vec<str> = []
+}
+
+priv fn clean(s: str) -> str {
+    s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;")
+}
+
+priv fn site_name(s: str) -> str {
+    match s {
+        "news" => "Hacker News"
+        "sqlite" => "SQLite · SQL syntax"
+        "functions" => "Python · Built-ins"
+        "rfc" => "RFC 9110"
+        "html" => "Wikipedia · HTML"
+        "python" => "Python.org"
+        "quotes" => "Quotes to Scrape"
+        "w3" => "W3C · CSS Color 4"
+        "react" => "React"
+        "startup" => "Static data URL"
+        _ => clean(s)
+    }
+}
+
+priv fn engine_name(i: u64) -> str {
+    match i { 0 => "Upstream", 1 => "Prior fork", 2 => "Optimized", _ => "Chromium" }
+}
+
+priv fn sample_id(a: Vec<str>, blood_only: bool) -> Option<(u64,u64)> {
+    if a[0].is_empty() { return .None }
+    let r = std.num.parse_u64(a[1]) ?? return .None
+    if r == 0 || r > 100 { return .None }
+    let engine: u64 = match a[2] {
+        "upstream" => 0
+        "fork" => 1
+        "improved" | "optimized" => 2
+        "chromium" if !blood_only => 3
+        _ => return .None
+    }
+    .Some((r,engine))
+}
+
+priv fn parse_sample(s: str, raw: bool, session: bool) -> Option<Sample> {
+    let a = s.split("\t")
+    if a.len() != (if raw { 8 } else { 11 }) { return .None }
+    let (r,engine) = sample_id(a,raw) ?? return .None
+    let ms = std.num.parse_f64(a[3]) ?? return .None
+    if !ms.is_finite() || ms < 0.0 { return .None }
+    let count = std.num.parse_u64(a[6]) ?? return .None
+    let problem = ""
+    let pending = false
+    if raw {
+        if a[7] != "exact" { problem = if a[7].is_empty() { "unknown parity" } else { clean(a[7]) } }
+        else if count == 0 { problem = "empty output" }
+    } else {
+        let shared = std.num.parse_f64(a[7]) ?? return .None
+        if !shared.is_finite() || shared < 0.0 || shared > 1.0 { return .None }
+        if !(a[8] is "true" | "false") { return .None }
+        if session {
+            if a[9] != "-" { return .None }
+        } else if !(a[9] is "true" | "false") && !(engine == 3 && a[9] == "-") { return .None }
+        pending = a[9] == "true"
+        if a[4] != "ok" { problem = if a[4].is_empty() { "unknown status" } else { clean(a[4]) } }
+        else if count < 12 { problem = "short page" }
+        else if shared < 0.7 { problem = "low overlap" }
+        else if a[8] != "true" { problem = "unmatched" }
+    }
+    if ms == 0.0 { problem = "invalid timing" }
+    .Some(Sample { site:a[0].clone(), round:r, engine, duration:ms, count, problem:move problem, pending })
+}
+
+priv fn median(move values: Vec<f64>) -> f64 {
+    if values.is_empty() { return 0.0 }
+    values.sort_by { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let n = values.len()
+    (values[(n-1)/2] + values[n/2]) / 2.0
+}
+
+priv fn read(input: str, raw: bool, session: bool = false) -> Option<Group> {
+    let records: Vec<Sample> = []
+    let header = if raw { "site\tround\tengine\tms\tfirst_byte_us\tevent_wait_us\tlinks\tparity" }
+        else { "site\tround\tengine\twall_ms\tstatus\tbytes\twords\tshared\tmatched\tpending\tstages_us" }
+    let lines = input.lines()
+    if lines.is_empty() || lines[0].trim() != header { return .None }
+    for i in 1..lines.len() {
+        if lines[i].trim().is_empty() { continue }
+        let .Some(s) = parse_sample(lines[i].trim(),raw,session) else { return .None }
+        records.push(move s)
+    }
+    summarize(records,raw)
+}
+
+@derive(Copy)
+priv enum LiveMode { Fresh, Startup, Session }
+
+/// Startup and WebDriver share the live schema but must never enter the
+/// fresh-process aggregate. WebDriver reports no pending-request flags.
+priv fn live_group(input: str, mode: LiveMode) -> Option<Group> {
+    let session = mode is .Session
+    let control = mode is .Startup
+    let g = read(input,false,session) ?? return .None
+    g.session = session
+    for site in g.sites {
+        if (site.key == "startup") != control { return .None }
+    }
+    .Some(move g)
+}
+
+/// A round contributes one observation per engine or none at all. A gap
+/// in the round sequence counts as missing evidence, even for a whole site.
+priv fn summarize(records: Vec<Sample>, blood_only: bool) -> Option<Group> {
+    if records.is_empty() { return .None }
+    let keys: Vec<str> = []
+    let runs: u64 = 0
+    for s in records {
+        if !keys.contains(s.site) { keys.push(s.site.clone()) }
+        if s.round > runs { runs = s.round }
+    }
+    let group = Group { blood_only, runs }
+    let width: u64 = if blood_only { 3 } else { 4 }
+    for key in keys {
+        let site = Site { key:key.clone() }
+        let values: Vec<Vec<f64>> = [[],[],[],[]]
+        for r in 1..=runs {
+            let seen: Vec<f64> = Vec.filled(width,0.0)
+            let present: Vec<bool> = Vec.filled(width,false)
+            let count: u64 = 0
+            let detailed: Vec<str> = []
+            let near = false
+            let waiting: u64 = 0
+            for s in records {
+                if s.site != key || s.round != r { continue }
+                if present[s.engine] { return .None }
+                present[s.engine] = true
+                seen[s.engine] = s.duration
+                if s.pending && s.engine != 3 { waiting += 1 }
+                if s.problem == "unmatched" { near = true }
+                else if !s.problem.is_empty() {
+                    if blood_only { if !detailed.contains(s.problem) { detailed.push(s.problem.clone()) } }
+                    else { detailed.push("${engine_name(s.engine)} · ${s.problem}") }
+                }
+                if blood_only && count != 0 && count != s.count && detailed.is_empty() { detailed.push("different link counts") }
+                count = s.count
+            }
+            for i in 0..width {
+                if !present[i] { detailed.push("${engine_name(i)} missing") }
+            }
+            if detailed.is_empty() && near { detailed.push("content match below threshold") }
+            if !detailed.is_empty() {
+                group.problems.push("<li><b>${site_name(key)}</b> · round $r · ${std.text.join(detailed,", ")}</li>")
+                continue
+            }
+            group.pending += waiting
+            for i in 0..width { values[i].push(seen[i]) }
+            if site.n == 0 || count < site.first { site.first = count }
+            if count > site.last { site.last = count }
+            site.n += 1
+            group.used += 1
+        }
+        if site.n >= 2 { group.qualified += 1 }
+        for i in 0..width { site.times.push(median(std.mem.take(mut values[i]))) }
+        group.sites.push(move site)
+    }
+    .Some(move group)
+}
+
+priv fn ratio(group: Group, base: u64) -> f64 {
+    let items: Vec<f64> = []
+    for s in group.sites {
+        if s.n >= 2 { items.push(s.times[base] / s.times[2]) }
+    }
+    median(move items)
+}
+
+@derive(Copy)
+priv enum ReplayMetric { Wall, Font }
+
+/// A cache hit can report zero font-index microseconds. Only the optional
+/// diagnostic needs a positive stage time. Both comparisons require a
+/// successful screenshot and a positive wall time for every build.
+priv fn replay_group(input: str, cache: str, metric: ReplayMetric) -> Option<Group> {
+    let records: Vec<Sample> = []
+    let lines = input.lines()
+    if lines.is_empty() || lines[0].trim() != "site\tround\tengine\tcache\twall_ms\tfont_index_us\tlayout_us\tparity" { return .None }
+    for i in 1..lines.len() {
+        if lines[i].trim().is_empty() { continue }
+        let row = lines[i].trim().split("\t")
+        if row.len() != 8 || !(row[3] is "cold" | "warm") { return .None }
+        if row[3] != cache { continue }
+        let (r,engine) = sample_id(row,true) ?? return .None
+        let ms = std.num.parse_f64(row[4]) ?? return .None
+        let font = std.num.parse_u64(row[5]) ?? return .None
+        if !ms.is_finite() || ms < 0.0 { return .None }
+        let problem = if row[7] != "exact" { "${engine_name(engine)} · ${clean(row[7])}" }
+            else if ms == 0.0 { "invalid wall time" }
+            else if metric is .Font && font == 0 { "no font indexing measurement" }
+            else { "" }
+        let duration = if metric is .Font { font.to_f64() } else { ms }
+        records.push(Sample { site:row[0].clone(), round:r, engine, duration, count:0, problem:move problem, pending:false })
+    }
+    summarize(records,true)
+}

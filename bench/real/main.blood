@@ -131,7 +131,7 @@ priv fn similarity(a: Visit, b: Visit) -> f64 {
     common.to_f64() / std.num.max(a.vocab.len(),b.vocab.len()).to_f64()
 }
 
-priv fn live(paths: Vec<str>, rounds: u64, scratch: str, control: bool) -> u8
+priv fn live(paths: Vec<str>, rounds: u64, scratch: str, control: bool, sessions: bool = false) -> u8
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let names = ["upstream","fork","chromium","optimized"]
     let pages: Vec<Site> = if control {
@@ -146,7 +146,8 @@ priv fn live(paths: Vec<str>, rounds: u64, scratch: str, control: bool) -> u8
             for _ in paths { visits.push(Visit {}) }
             for n in 0..paths.len() {
                 let j = (n+round+i) % paths.len()
-                visits[j] = visit(paths[j],j == 2,pages[i],scratch)?
+                visits[j] = if sessions { navigate(paths[j],pages[i]) }
+                    else { visit(paths[j],j == 2,pages[i],scratch)? }
             }
             let matched = true
             for item in visits { if similarity(item,visits[2]) < 0.7 { matched = false } }
@@ -155,7 +156,7 @@ priv fn live(paths: Vec<str>, rounds: u64, scratch: str, control: bool) -> u8
                 let v: view Visit = visits[j]
                 let ms = std.text.fmt_f64_fixed(v.ms,3)
                 let overlap = std.text.fmt_f64_fixed(similarity(v,visits[2]),3)
-                let pending = if j == 2 { "-" } else if v.pending { "true" } else { "false" }
+                let pending = if sessions || j == 2 { "-" } else if v.pending { "true" } else { "false" }
                 std.sys.Stdio.write_out("${pages[i].key}\t${round+1}\t${names[j]}\t$ms\t${v.status}\t${v.bytes}\t${v.vocab.len()}\t$overlap\t$matched\t$pending\t${v.stages}\n")?
             }
         }
@@ -173,6 +174,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.s
             for i in first..args.len() { paths.push(args[i].clone()) }
             if args[0] == "replay" && paths.len() >= 2 { return replay(paths,rounds,std.sys.Fs.resolve(args[2])?)? }
             if args[0] == "raw" && paths.len() <= 3 { return raw(paths,rounds)? }
+            if args[0] == "session" && paths.len() >= 3 { return session_runs(paths,rounds)? }
             if (args[0] is "live" | "startup") && paths.len() >= 3 {
                 return live(paths,rounds,std.sys.Fs.resolve(".")?,args[0] == "startup")?
             }
@@ -181,5 +183,6 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.s
     std.sys.Stdio.eprintln("Usage: real-bench live|startup ROUNDS UPSTREAM FORK CHROMIUM [OPTIMIZED]")
     std.sys.Stdio.eprintln("       real-bench raw ROUNDS UPSTREAM FORK [OPTIMIZED]")
     std.sys.Stdio.eprintln("       real-bench replay ROUNDS HTML_DIR UPSTREAM FORK [OPTIMIZED]")
+    std.sys.Stdio.eprintln("       real-bench session ROUNDS UPSTREAM_PORT FORK_PORT CHROMEDRIVER_PORT [OPTIMIZED_PORT]")
     2
 }

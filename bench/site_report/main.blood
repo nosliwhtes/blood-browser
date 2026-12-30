@@ -1,0 +1,110 @@
+/// Render bench/real TSV output as one offline HTML document. No browser
+/// commands or network access are needed. Input order follows the CLI usage.
+namespace site_report
+
+priv fn introduction(live: Group, raw: Group, sessions: bool = false) -> str {
+    let before = fact("Fresh process","Optimized vs prior fork",ratio(live,1))
+    let chrome = fact("Fresh process","Optimized vs Chromium",ratio(live,3))
+    let fields = fact("Link extraction","Optimized vs prior fork",ratio(raw,1))
+    let link = if sessions { "<a href='#sessions'>Sessions</a>" } else { "" }
+    let styles = css()
+    """
+    <!doctype html>
+    <html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+    <title>Blood Browser · Performance on live sites</title>
+    <style>$styles</style></head>
+    <body><main>
+    <header><div class="brand"><svg viewBox="0 0 36 30" aria-hidden="true"><path d="M1 16h8l4-8 6 16 5-13 3 5h8" stroke="#b82e46" stroke-width="3.5" fill="none" stroke-linejoin="round"/></svg>Blood Browser</div><nav aria-label="Report"><a href="#pages">Page loads</a><a href="#links">Extraction</a>$link<a href="#method">Method</a></nav></header>
+    <div class="intro"><h1>Performance on live sites</h1>
+    <p>Compare the optimized fork with its previous build, upstream Blood Browser and Chromium. Each website carries equal weight.</p></div>
+    <div class="strip">$before$chrome$fields</div>
+    <p class="readme">Each figure is the median of the site speed ratios. Above 1× favors the optimized build. The counts show how many sites ran faster or slower on that build. In the tables, a negative change means less time.</p>
+    """
+}
+
+priv fn methodology() -> str {
+    """
+    <section class="notes" id="method"><h2>How to read the results</h2>
+    <div>
+    <article><h3>One vote per site</h3><p>Within each site, the table shows median wall time over complete rounds only. The ratio divides a comparison browser’s median by the optimized median. The headline is the median of these ratios. Sites need two or more matched rounds to count toward ratios and wins.</p></article>
+    <article><h3>What counts as a match</h3><p>After timing, the same text extractor checks each live page for an expected phrase and at least 12 distinct words. Within the first 5,000 ASCII words, the shared vocabulary with Chromium must reach 70% of the larger set. Layout, scripts and exact markup may still differ.</p></article>
+    <article><h3>Fresh browser processes</h3><p>Each engine runs separately, with the order rotated. Blood returns HTML at the load event. Headless Chromium runs <code>--dump-dom</code> with its default sandbox. Either can return while the page is still active. Startup costs can dominate short visits.</p></article>
+    <article><h3>How much to infer</h3><p>The tests use public pages, so server response, network conditions, operating-system caches and changing content all affect wall time. Small differences can change direction between runs. No startup cost or network wait has been subtracted.</p></article>
+    <article><h3>Which build is which?</h3><p>Upstream is the original Blood Browser. Prior fork is the baseline revision of the fork. Optimized is the revision under test, labeled <code>optimized</code> or <code>improved</code> in the input. Chromium is the separate headless browser used for live comparisons and startup controls.</p></article>
+    <article><h3>Reproducing a run</h3><p>See <code>docs/LIVE_PERFORMANCE.md</code> in the repository for the published results, builds and test environment. For other runs, record the executable revisions, Chromium version and machine alongside the TSV files.</p></article>
+    </div></section>
+    <footer class="end"><span>Blood Browser</span><span>Real-page benchmark · Wall time in milliseconds</span></footer>
+    </main></body></html>
+    """
+}
+
+priv fn centre(g: Group, j: u64) -> f64 {
+    let times: Vec<f64> = []
+    for site in g.sites {
+        if site.n >= 2 { times.push(site.times[j]) }
+    }
+    median(move times)
+}
+
+priv fn cache_notes(g: Group, stage: Group, cold: bool) -> str {
+    let which = if cold { "Empty font cache" } else { "Populated font cache" }
+    let state = if cold { "03" } else { "04" }
+    let note = if cold {
+        "A new cache was created for every build and round. The browser indexed installed fonts before taking a 1280 × 720 screenshot."
+    } else {
+        "A second process reused the font cache from the first screenshot on each build. Both runs used the same saved HTML with scripts and external resources blocked."
+    }
+    let first = value(centre(stage,1)/1000.0,2)
+    let now = value(centre(stage,2)/1000.0,2)
+    let out = "<section><div class='cap'><h2><span class='index'>$state</span>Saved pages · $which</h2><span class='meta'>${g.used} / ${g.sites.len()*g.runs} matched rounds</span></div><p class='dek'>$note</p>"
+    out.push(comparisons(g))
+    out.push(results_table(g,which,false))
+    let extra = if stage.qualified > 0 { " Median font indexing time across ${stage.qualified} pages went from <b>$first ms</b> on the prior fork to <b>$now ms</b> on the optimized build." } else { "" }
+    if stage.used < g.used {
+        extra.push(" Rounds with a zero font indexing time for at least one build (${g.used-stage.used}) count toward wall time only.")
+    }
+    out.push("<p class='limits'>Only byte-identical PNG outputs qualify.$extra</p>")
+    out.push(problems(g))
+    out.push("</section>")
+    move out
+}
+
+priv fn startup(g: Group) -> str {
+    let out = "<section><div class='cap'><h2>Startup control</h2><span class='meta'>${g.used} / ${g.runs} matched rounds</span></div><p class='dek'>A tiny static data URL removes network traffic while keeping browser startup, HTML processing and output transfer. These control times are separate from the live-site figures.</p><br>"
+    out.push(results_table(g,"Startup control",false))
+    out.push(problems(g))
+    out.push("</section>")
+    move out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError,std.Malformed } {
+    let args = std.os.args()
+    if args.len() < 2 || args.len() > 5 { std.sys.Stdio.eprintln("Usage: site-report LIVE.tsv RAW.tsv [REPLAY.tsv [STARTUP.tsv [SESSION.tsv]]]"); return 2 }
+    let .Some(live) = live_group(std.sys.Fs.read_text(args[0])?,.Fresh) else { std.sys.Stdio.eprintln("Invalid live input"); return 1 }
+    let .Some(raw) = read(std.sys.Fs.read_text(args[1])?,true) else { std.sys.Stdio.eprintln("Invalid raw input"); return 1 }
+    let out = introduction(live,raw,args.len() == 5)
+    out.push(section(live))
+    out.push(section(raw))
+    if args.len() >= 3 {
+        let input = std.sys.Fs.read_text(args[2])?
+        for cache in ["cold","warm"] {
+            let .Some(g) = replay_group(input,cache,.Wall) else { std.sys.Stdio.eprintln("Invalid $cache replay input"); return 1 }
+            let .Some(f) = replay_group(input,cache,.Font) else { std.sys.Stdio.eprintln("Missing $cache stage metrics"); return 1 }
+            out.push(cache_notes(g,f,cache == "cold"))
+        }
+    }
+    if args.len() == 5 {
+        let .Some(g) = live_group(std.sys.Fs.read_text(args[4])?,.Session) else { std.sys.Stdio.eprintln("Invalid session data"); return 1 }
+        out.push(section(g))
+    }
+    if args.len() >= 4 {
+        let .Some(g) = live_group(std.sys.Fs.read_text(args[3])?,.Startup) else { std.sys.Stdio.eprintln("Invalid startup data"); return 1 }
+        out.push(startup(g))
+    }
+    out.push(methodology())
+    out.push("\n")
+    std.sys.Stdio.write_out(out)?
+    0
+}

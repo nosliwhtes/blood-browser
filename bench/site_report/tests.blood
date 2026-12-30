@@ -1,0 +1,112 @@
+namespace site_report
+
+priv fn raw_header() -> str { "site\tround\tengine\tms\tfirst_byte_us\tevent_wait_us\tlinks\tparity\n" }
+priv fn raw_row(site:str,round:u64,a:u64,b:u64,c:u64) -> str {
+    "$site\t$round\tupstream\t$a\t0\t0\t21\texact\n$site\t$round\tfork\t$b\t0\t0\t21\texact\n$site\t$round\timproved\t$c\t0\t0\t21\texact\n"
+}
+
+test "site medians precede paired ratios and each eligible site receives one vote" {
+    let rows = raw_header()
+    rows.push(raw_row("news",1,600,300,50))
+    rows.push(raw_row("news",2,200,100,150))
+    rows.push(raw_row("html",1,500,500,1000))
+    rows.push(raw_row("html",2,500,500,1000))
+    rows.push(raw_row("html",3,1500,1500,9000))
+    rows.push(raw_row("python",1,1000,1000,1))
+    let .Some(g) = read(rows,true) else { assert false; return }
+    assert g.used == 6 && g.qualified == 2 && g.runs == 3
+    assert g.problems.len() == 3
+    assert g.sites[0].times == [400.0,200.0,100.0]
+    assert g.sites[1].times == [500.0,500.0,1000.0]
+    assert ratio(g,1) == 1.25 && ratio(g,0) == 2.25
+    assert section(g).contains("−50.0%") && section(g).contains("+100.0%")
+}
+
+test "malformed or duplicated rows fail and an unequal comparison disqualifies the full round" {
+    let rows = raw_header()
+    rows.push(raw_row("w3",1,100,50,25))
+    rows.push(raw_row("w3",2,300,300,1).replace("exact","different"))
+    let .Some(g) = read(rows,true) else { assert false; return }
+    assert g.problems.len() == 1 && g.qualified == 0
+    assert g.sites[0].times[2] == 25.0 && ratio(g,1) == 0.0
+    assert read(rows.replace("100","NaN"),true).is_none()
+    assert read(rows.replace("100","-2"),true).is_none()
+    rows.push(raw_row("w3",1,100,50,25))
+    assert read(rows,true).is_none()
+}
+
+test "missing and failed samples remain visible and text is escaped" {
+    let rows = "site\tround\tengine\twall_ms\tstatus\tbytes\twords\tshared\tmatched\tpending\tstages_us\n"
+    for round in 1..=3 {
+        for engine in ["upstream","fork","chromium","optimized"] {
+            let failed = round == 1 && engine == "chromium"
+            let status = if failed { "<outside>" } else { "ok" }
+            let pending = if engine == "chromium" { "-" } else { "true" }
+            rows.push("quotes\t$round\t$engine\t80\t$status\t1000\t12\t1.000\ttrue\t$pending\t-\n")
+        }
+    }
+    let .Some(g) = read(rows,false) else { assert false; return }
+    assert g.qualified == 1 && g.pending == 6 && g.used == 2
+    assert section(g).contains("&lt;outside&gt;") && !section(g).contains("<outside>")
+    assert multiplier(ratio(g,3)) == "1.00×"
+    assert read(rows.replace("1.000","0.699"),false) is .Some(other) && other.used == 0
+}
+
+test "replay tracks warm and cold separately and suppresses differing screenshots" {
+    let rows = "site\tround\tengine\tcache\twall_ms\tfont_index_us\tlayout_us\tparity\n"
+    for r in 1..=3 {
+        for e in ["upstream","fork","optimized"] {
+            let status = if e == "optimized" && r == 2 { "different" } else { "exact" }
+            rows.push("rfc\t$r\t$e\tcold\t500\t150000\t3000\t$status\n")
+            rows.push("rfc\t$r\t$e\twarm\t20\t2000\t10000\texact\n")
+        }
+    }
+    let .Some(cold) = replay_group(rows,"cold",.Wall) else { assert false; return }
+    let .Some(warm) = replay_group(rows,"warm",.Wall) else { assert false; return }
+    let .Some(font) = replay_group(rows,"cold",.Font) else { assert false; return }
+    assert cold.used == 2 && warm.used == 3
+    assert centre(cold,2) == 500.0 && centre(warm,2) == 20.0
+    assert centre(font,2) == 150000.0
+}
+
+test "a zero stage time affects only the font diagnostic, and invalid wall times affect both" {
+    let rows = "site\tround\tengine\tcache\twall_ms\tfont_index_us\tlayout_us\tparity\n"
+    for r in 1..=4 {
+        for e in ["upstream","fork","optimized"] {
+            let font: u64 = if r == 1 && e == "optimized" { 0 } else { 800 }
+            let ms: u64 = if r == 4 && e == "fork" { 0 } else { 22 }
+            rows.push("rfc\t$r\t$e\twarm\t$ms\t$font\t12000\texact\n")
+        }
+    }
+    let .Some(wall) = replay_group(rows,"warm",.Wall) else { assert false; return }
+    let .Some(font) = replay_group(rows,"warm",.Font) else { assert false; return }
+    assert wall.used == 3 && wall.problems.len() == 1 && wall.problems[0].contains("round 4")
+    assert font.used == 2 && centre(font,2) == 800.0
+    let html = cache_notes(wall,font,false)
+    assert html.contains("0.80 ms") && html.contains("wall time only")
+    assert !html.contains("no font indexing measurement")
+}
+
+test "live, session and startup inputs remain separate in the report" {
+    let rows = "site\tround\tengine\twall_ms\tstatus\tbytes\twords\tshared\tmatched\tpending\tstages_us\n"
+    for e in ["upstream","fork","chromium","optimized"] {
+        let pending = if e == "chromium" { "-" } else { "false" }
+        rows.push("startup\t1\t$e\t5\tok\t127\t13\t1.000\ttrue\t$pending\t-\n")
+    }
+    assert live_group(rows,.Fresh).is_none() && live_group(rows,.Startup).is_some()
+    let mixed = rows.replace("startup\t1\tfork","news\t1\tfork")
+    assert live_group(mixed,.Fresh).is_none() && live_group(mixed,.Startup).is_none()
+    let fresh = rows.replace("startup","news")
+    let session = fresh.replace("false","-")
+    assert live_group(fresh,.Session).is_none() && live_group(session,.Fresh).is_none()
+    let .Some(live) = live_group(fresh,.Fresh) else { assert false; return }
+    let .Some(reused) = live_group(session,.Session) else { assert false; return }
+    let links = raw_header()
+    links.push(raw_row("news",1,100,90,80))
+    let .Some(raw) = read(links,true) else { assert false; return }
+    let html = introduction(live,raw)
+    assert html.contains("default-src 'none'") && !html.contains("<script")
+    assert !html.contains("#sessions") && introduction(live,raw,true).contains("#sessions")
+    assert section(reused).contains("GET /source") && !section(reused).contains("matched Blood visits")
+    assert section(live).contains("matched Blood visits") && !section(live).contains("GET /source")
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "site_report"
+    entry: "site_report.main"
+    caps: [.Env, .Fs, .Stdio]
+}

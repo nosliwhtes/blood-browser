@@ -6,6 +6,7 @@ Workspace {
         "pkg/tls12/probe"
         "bench/cli"
         "bench/real"
+        "bench/site_report"
         "bench/js"
         "bench/js/dom"
         "bench/memory"
