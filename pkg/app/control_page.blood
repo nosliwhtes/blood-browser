@@ -41,6 +41,47 @@ priv fn pending_document(c: Cdp, f: u32) -> str {
     c.frames[f].loader.clone()
 }
 
+/// Capture the state before cancelling the navigation. Only report counts
+/// from the requested document, never addresses, response text or headers.
+/// A request can be shared or passive, so show blockers separately.
+priv fn navigation_timeout(c: Cdp, mut h: web.Host, f: u32) -> DriverError {
+    if (f == 0 && c.nav.is_some()) || c.frames[f].pending_request != 0 {
+        return wd_error("timeout", "Navigation timed out waiting for response headers")
+    }
+    let doc = c.frames[f].doc
+    if doc >= h.documents() { return wd_error("timeout", "Navigation timed out waiting for document commit") }
+    let stage = "load"
+    let blockers: u32 = 0
+    h.view_at(doc) { v =>
+        blockers = v.pending
+        if v.stopped { stage = "a stopped document" }
+        else if v.phase is .Requested | .Empty { stage = "document commit" }
+        else if v.phase is .Loading { stage = "document parsing" }
+        else if !v.scripts.dom_ready { stage = "DOMContentLoaded" }
+    }
+    let scripts: u64 = 0
+    let styles: u64 = 0
+    let images: u64 = 0
+    let fonts: u64 = 0
+    h.loads.for_each { _, item =>
+        if item.doc == doc {
+            match item.what {
+                .Document => stage = "document body"
+                .Script(_) => scripts += 1
+                .Sheet(_) => styles += 1
+                .Image(_) => images += 1
+                .Font(_) => fonts += 1
+                _ => {}
+            }
+        }
+    }
+    let frames: u64 = 0
+    for child in c.frames {
+        if child.live && child.parent == f && child.worker == 0 && !child.seen.load { frames += 1 }
+    }
+    wd_error("timeout", "Navigation timed out waiting for $stage (blockers=$blockers, active scripts=$scripts, stylesheets=$styles, images=$images, fonts=$fonts, unfinished child frames=$frames)")
+}
+
 priv fn control_check(mut c: Cdp, mut p: web.Page) {
     let n = c.driver.pending.len()
     while n > 0 {
@@ -72,13 +113,14 @@ priv fn control_check(mut c: Cdp, mut p: web.Page) {
         else if superseded { control_fail(mut c,w.s,w.id,nav_error("Navigation was superseded")) }
         else if ready { control_ok(mut c, w.s, w.id, w.result) }
         else {
+            let error = navigation_timeout(c, mut p.host, f)
             if f == 0 && c.nav is .Some(nav) {
                 let req = nav.req
                 p.host.io.send(.Cancel(net.ReqId { raw: req }))
                 request_failed(mut c, req, "net::ERR_ABORTED", true)
                 nav_failed(mut c,mut p,"net::ERR_ABORTED")
             }
-            control_fail(mut c, w.s, w.id, wd_error("timeout", "Navigation timed out"))
+            control_fail(mut c, w.s, w.id, error)
         }
     }
     script_check(mut c, mut p)

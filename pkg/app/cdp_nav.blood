@@ -226,8 +226,10 @@ priv fn nav_head(mut c: Cdp, mut p: web.Page, head: net.Head) {
     }
     c.nav = .None
     if nav.session != 0 { c.answer(nav.session, nav.cmd, .Ok("{\"frameId\":\"$fid\",\"loaderId\":\"${nav.loader}\"}")) }
-    // Events of this response that wait in the backlog must survive the change of documents.
-    let backlog = std.mem.take(mut p.host.backlog)
+    // The queue belongs to the browsing context and survives replacement.
+    // A pagehide or unload handler can read document.cookie synchronously,
+    // queuing the new document's Data and Done while it waits. Restoring
+    // a snapshot here would discard those events and strand the parser.
     let get = c.net.reqs.get_view(nav.req) is .Some(r) && r.req.method == "GET"
     replace_document(mut c, mut p, nav.url, nav.loader)
     c.parkable = get && head.status == 200 && (nav.url.starts_with("https://") || nav.url.starts_with("http://"))
@@ -238,8 +240,6 @@ priv fn nav_head(mut c: Cdp, mut p: web.Page, head: net.Head) {
     p.host.timing_control_navigation(nav.req, net.Request { url: nav.url.clone(), dest: .Document, mode: .Navigate }, nav.start_ns)
     p.host.loads.insert(nav.req, web.Pending { doc: p.top, what: .Document })
     p.host.active += 1
-    let waiting = backlog.any({ e => match e { .Head { id, .. } => id.raw == nav.req, _ => false } })
-    p.host.backlog = move backlog
     let done = head.clone()
     // Control navigation follows redirects itself, so preserve that history for
     // PerformanceNavigationTiming when the final response is dispatched.
@@ -249,7 +249,8 @@ priv fn nav_head(mut c: Cdp, mut p: web.Page, head: net.Head) {
     // A Fetch.continueRequest URL override changes the transport
     // address, not the document address. HTTP redirects updated nav.url.
     done.url = nav.url.clone()
-    if waiting { p.host.backlog.retain { e => match e { .Head { id, .. } => id.raw != nav.req, _ => true } } }
+    // Commit this head exactly once, preserving the order of all other events.
+    p.host.backlog.retain { e => match e { .Head { id, .. } => id.raw != nav.req, _ => true } }
     p.host.on_event(.Head { id: net.ReqId { raw: nav.req }, head: move done })
     c.frames[0].url = p.host.doc.url.clone()
     c.committed(p, 0)

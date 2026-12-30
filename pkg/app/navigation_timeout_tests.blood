@@ -1,0 +1,97 @@
+namespace app
+
+priv fn timeout_target() -> Cdp {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "https://private.test/?token=secret" })
+    c.sess.push(PageSess { ix: 1, sid: "" })
+    move c
+}
+
+test "WebDriver reports the timed-out load without leaking other documents or page data" {
+    let c = timeout_target()
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true })
+    defer p.close()
+    c.frames[0].seen = Steps { commit: true, dom: true }
+    c.frames.push(FrameRec { doc: 1, id: "child", loader: "second", parent: 0 })
+    c.frames.push(FrameRec { doc: 2, id: "worker", loader: "third", parent: 0, worker: 1 })
+    p.host.view.phase = .Interactive
+    p.host.view.scripts.dom_ready = true
+    p.host.view.pending = 5
+    p.host.doc.url = c.frames[0].url.clone()
+    p.host.loads.insert(1, web.Pending { doc: 0, what: .Script(0) })
+    p.host.loads.insert(2, web.Pending { doc: 0, what: .Sheet(0) })
+    p.host.loads.insert(3, web.Pending { doc: 0, what: .Image(0) })
+    p.host.loads.insert(4, web.Pending { doc: 0, what: .Font(0) })
+    p.host.loads.insert(5, web.Pending { doc: 1, what: .Image(1) })
+    p.host.loads.insert(6, web.Pending { doc: 0, what: .Preload(0) })
+    c.driver.pending.push(ControlWait { s: 1, id: 9, strategy: "normal", deadline: 0, context: "", loader: "", result: "null" })
+    control_check(mut c, mut p)
+    let reply = std.text.from_utf8_lossy(c.tx)
+    assert reply.contains("\"failure\":\"timeout\"")
+    assert reply.contains("Navigation timed out waiting for load (blockers=5, active scripts=1, stylesheets=1, images=1, fonts=1, unfinished child frames=1)")
+    assert !reply.contains("private.test") && !reply.contains("secret")
+    assert c.driver.pending.is_empty() && !c.frames[0].seen.load
+    assert p.host.view.pending == 5 && p.host.loads.len() == 6
+}
+
+test "navigation diagnostics distinguish response headers, body, parser and deferred scripts" {
+    let c = timeout_target()
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true })
+    defer p.close()
+    c.nav = .Some(Nav { req: 1, frame: 0, url: c.frames[0].url.clone(), referrer: "", loader: "next", session: 0, cmd: 0, start_ns: 0 })
+    let before = navigation_timeout(c, mut p.host, 0)
+    assert before.code == "timeout" && before.message == "Navigation timed out waiting for response headers"
+    c.nav = .None
+    p.host.view.phase = .Loading
+    p.host.loads.insert(1, web.Pending { doc: 0, what: .Document })
+    assert navigation_timeout(c, mut p.host, 0).message.contains("document body")
+    let _ = p.host.loads.remove(1)
+    assert navigation_timeout(c, mut p.host, 0).message.contains("document parsing")
+    p.host.view.phase = .Interactive
+    assert navigation_timeout(c, mut p.host, 0).message.contains("DOMContentLoaded")
+}
+
+test "a pagehide cookie read preserves the next document's queued and incoming bytes" {
+    provide { std.sys.Host } {
+        // A real waker enables document.cookie. Queue the replies ourselves
+        // so the race needs neither an I/O thread nor a network connection.
+        let poller = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poller) ?? () }
+        let waker = poller.waker(std.sys.Token { raw: 1 })?
+        let boot = net.Boot.make(move waker, 0.0, std.perf.now_ns(), [0u8; 32])
+        let commands = std.sync.Channel.new<net.Cmd>(8)
+        defer commands.release()
+        let io = net.Handle.make(commands.sink(), std.sync.Channel.new<net.Event>(8), move boot)
+        let replies = io.rx.sink()
+        defer replies.release()
+        let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let c = timeout_target()
+        let _ = p.set_content("<title>Old</title>", c.frames[0].url)
+        p.wait(.Load, 1000)?
+        let _ = p.evaluate("addEventListener('pagehide', () => { void document.cookie }); true")?
+        let url = "https://next.test/"
+        let _ = navigate(mut c, mut p, 0, url, "", 0, 0)?
+        let .Some(nav) = c.nav else { assert false }
+        let id = net.ReqId { raw: nav.req }
+        let head = net.Head { status: 200, status_text: "OK", url, redirected: false, protocol: "h2",
+            headers: [net.Header { name: "content-type", value: "text/html; charset=utf-8" }] }
+        p.host.backlog.push(.Head { id, head: head.clone() })
+        p.host.backlog.push(.Data { id, bytes: std.bytes.of_str("<title>New") })
+        let cookie = net.ReqId { raw: p.host.io.next_id + 1 }
+        let _ = replies.send(.Data { id, bytes: std.bytes.of_str(" page</title>") })
+        let _ = replies.send(.Done { id, bytes: [] })
+        let _ = replies.send(.Cookies { id: cookie, text: "" })
+        nav_head(mut c, mut p, head)
+        // The outgoing listener consumed its answer and left two chunks
+        // followed by EOF. The head is already committed exactly once.
+        assert p.host.io.next_id == cookie.raw && p.host.backlog.len() == 3
+        p.wait(.Load, 1000)?
+        assert p.title() == "New page" && p.host.view.phase is .Complete
+        assert p.host.active == 0 && p.host.loads.is_empty() && p.host.backlog.is_empty()
+    }
+}
