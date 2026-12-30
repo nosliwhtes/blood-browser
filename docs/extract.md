@@ -35,6 +35,16 @@ defaults, attributes and common hiding conventions. No requests are issued.
 Pass the following object as a JSON string to `extract.select(doc, spec)` or
 `extract.select_styled(doc, styles, spec)`. The result is a JSON string.
 
+For repeated rows, one selection reuses parsed selectors, compiled regular
+expressions and document lookups. Every selector still runs against the current
+row. The CLI, HTTP and MCP paths can skip the final CSS pass for schemas that
+read only attributes and raw HTML. A visible text or Markdown field anywhere in
+the schema keeps styling enabled. Scripts can still request computed style.
+
+Callers with a parsed JSON value can check `extract.selection_needs_style(spec)`
+and call `extract.select_value_at(doc, styles, spec, root)`. The result has the
+same JSON encoding as `select_styled_at`.
+
 ```json
 {
   "title": "h1",

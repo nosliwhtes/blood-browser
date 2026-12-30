@@ -28,6 +28,29 @@
 
 ## Quickstart
 
+### Build this fork
+
+This fork speeds up repeated extraction, long sibling queries and rounded
+shadows. It also fixes several input and locator behaviors. See the
+[measurements, test cases and comparison instructions](docs/FORK.md).
+
+On Linux or macOS, start with [the build prerequisites](#build-from-source).
+The toolchain step installs the pinned Blood compiler and fetches locked packages.
+
+```sh
+git clone https://github.com/nosliwhtes/blood-browser.git
+cd blood-browser
+./install.sh toolchain
+mkdir -p out
+~/.blood/bin/blood build app.main -o out/blood-browser
+out/blood-browser text --html '<h1>Hello from Blood</h1>'
+```
+
+### Upstream releases
+
+The packages and installers below deliver Context.dev's published versions.
+Use the source build above for this fork's changes.
+
 With Node, there's nothing to install at all:
 
 ```sh
@@ -250,7 +273,7 @@ On Ubuntu 24.04, with 20 GB of memory and swap together:
 
 ```sh
 sudo apt-get install clang-18 lld-18 curl git ca-certificates fonts-liberation
-gh repo clone context-dot-dev/blood-browser && cd blood-browser
+gh repo clone nosliwhtes/blood-browser && cd blood-browser
 ./install.sh doctor
 ./install.sh build
 ```
