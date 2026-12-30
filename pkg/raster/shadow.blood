@@ -4,7 +4,16 @@ namespace raster
 
 /// Integral of the discrete Gaussian, with linear interpolation for
 /// fractional edge coverage. Entry i includes tap i-radius.
-priv struct Kernel { r: i32, sum: Vec<f32> }
+priv struct Kernel {
+    r: i32
+    sum: Vec<f32>
+    // The same samples in screen order, grouped by residue modulo the
+    // column stride. A scanline can then read eight adjacent taps at once.
+    pitch: i32 = 0
+    top: i32 = 0
+    taps: Vec<f32> = []
+    slopes: Vec<f32> = []
+}
 
 priv fn kernel(s: f32) -> Kernel {
     let r = spread_of(s)
@@ -26,6 +35,60 @@ priv fn Kernel.cdf(k: Kernel, x: f32) -> f32 {
     if a >= (2 * k.r + 1).to_f32() { return 1.0 }
     let i = a.to_u64()
     k.sum[i] + (k.sum[i + 1] - k.sum[i]) * (a - i.to_f32())
+}
+
+/// Outside the kernel the integral is constant. Pad the ends so medium
+/// corners need no per-sample bounds branches. Larger spans still work
+/// through the scalar loop. No table is needed for a square shadow.
+priv fn prepare_taps(mut k: Kernel, stride: i32) {
+    let pad = 256 + stride
+    k.top = 2 * k.r + pad
+    k.pitch = (k.top + pad) / stride + 1
+    let size = (stride * k.pitch).to_u64()
+    k.taps = Vec.with_capacity(size)
+    k.slopes = Vec.with_capacity(size)
+    for phase in 0..stride.to_u32() {
+        for i in 0..k.pitch.to_u32() {
+            let at = k.top - phase.to_i32() - i.to_i32() * stride
+            let current = std.num.clamp(at, 0, 2 * k.r + 1).to_u64()
+            let next = std.num.clamp(at + 1, 0, 2 * k.r + 1).to_u64()
+            k.taps.push(k.sum[current])
+            k.slopes.push(k.sum[next] - k.sum[current])
+        }
+    }
+}
+
+/// Evaluate exactly the same linear interpolation as Kernel.cdf. Computing
+/// the fractional part after subtracting x preserves its f32 rounding.
+@inline
+priv fn tap8(k: Kernel, at: u64, edge: f32, x: simd<f32, 8>) -> simd<f32, 8> {
+    let reach = k.r.to_f32()
+    let t = (std.simd.f32x8.splat(edge) - x) + std.simd.f32x8.splat(reach)
+    let floor = std.simd.f32x8.splat(edge.floor() + reach) - x
+    std.simd.f32x8.load_slice(k.taps, at) + std.simd.f32x8.load_slice(k.slopes, at) * (t - floor)
+}
+
+/// Each group of eight columns keeps the same accumulation order as the
+/// scalar loop. A positive weight accumulates into a sparse buffer. A
+/// negative weight subtracts the missing corner from the full rectangle.
+priv fn slice8(k: Kernel, mut dst: [f32], a: i32, stride: i32, l: f32, r: f32, weight: f32) -> u64 {
+    if k.pitch == 0 || dst.len() < 8 || stride != corner_stride(k) { return 0 }
+    let left = k.top - (to_px(l.floor()) - a + k.r)
+    let right = k.top - (to_px(r.floor()) - a + k.r)
+    if right < 0 || left / stride + dst.len().to_i32() > k.pitch { return 0 }
+    let lo = ((left % stride) * k.pitch + left / stride).to_u64()
+    let hi = ((right % stride) * k.pitch + right / stride).to_u64()
+    let step = std.simd.f32x8.splat(stride.to_f32())
+    let x = std.simd.f32x8.splat(a.to_f32()) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) * step
+    let i: u64 = 0
+    while i + 8 <= dst.len() {
+        let h = tap8(k, hi + i, r, x) - tap8(k, lo + i, l, x)
+        let v = std.simd.f32x8.load_slice(dst, i) + std.simd.f32x8.splat(weight) * h
+        std.simd.f32x8.store_slice(v, mut dst, i)
+        x += std.simd.f32x8.splat((8 * stride).to_f32())
+        i += 8
+    }
+    i
 }
 
 /// Recognize Path.round_rect by geometry, not a hint that path edits could invalidate.
@@ -78,12 +141,14 @@ priv fn wedge(k: Kernel, mut row: [f32], origin: i32, y: i32, x0: f32, y0: f32, 
         let l = min32(edge, x0)
         let r = max32(edge, x0)
         if stride > 1 {
-            for i in 0..sparse.len() {
+            let start = slice8(k, mut sparse, a, stride, l, r, weight)
+            for i in start..sparse.len() {
                 let x = (a + i.to_i32() * stride).to_f32()
                 sparse[i] += weight * (k.cdf(r - x) - k.cdf(l - x))
             }
         } else {
-            for i in 0..(b - a).to_u32() {
+            let start = slice8(k, mut row[(a - origin).to_u64()..(b - origin).to_u64()], a, stride, l, r, -weight)
+            for i in start..(b - a).to_u64() {
                 let x = a + i.to_i32()
                 row[(x - origin).to_u64()] -= weight * (k.cdf(r - x.to_f32()) - k.cdf(l - x.to_f32()))
             }
@@ -140,6 +205,7 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
         + corner_area(k, x0, y0, x1, y1, z.x, z.y, -rs.br.w * m.a, -rs.br.h * m.d)
     c.work += area * std.num.max(CORNER_WORK / stride.to_u64(), CORNER_WORK / 4)
     if c.work > c.most { return true }
+    if area >= 4096 { prepare_taps(mut k, stride) }
     let n = (x1 - x0).to_u64()
     let cols: Vec<f32> = Vec.with_capacity(n)
     for i in 0..n {
@@ -168,4 +234,25 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
         paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, none, mut c.line)
     }
     true
+}
+
+test "packed tap rows agree with fractional edges on every side of an integer" {
+    for sigma in [0.2f32, 0.49, 0.75, 1.5, 4.0, 8.0, 15.99, 16.0, 25.0, 64.0, 128.0] {
+        let k = kernel(sigma)
+        let stride = corner_stride(k)
+        prepare_taps(mut k, stride)
+        for origin in [-49i32, 0, 123, 125000] {
+            for level in [0.0f32, 0.00000001, 0.00001, 0.01, 0.125, 0.99, 0.9999, 0.99999994] {
+                let l = origin.to_f32() + 8.0 + level
+                let r = origin.to_f32() + 37.0 - level
+                let row = Vec.filled(32, 0.0f32)
+                let moved = slice8(k, mut row, origin, stride, l, r, 1.0)
+                assert moved == row.len()
+                for i in 0..row.len() {
+                    let x = (origin + i.to_i32() * stride).to_f32()
+                    assert row[i] == k.cdf(r - x) - k.cdf(l - x)
+                }
+            }
+        }
+    }
 }

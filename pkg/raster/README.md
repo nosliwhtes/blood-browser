@@ -26,10 +26,13 @@ layer with the operator on the layer itself.
   translation in its matrix and in the glyph cache key. `draw_mask` uses device
   coordinates, applies measured text contrast for the foreground, and does
   not modify the cached bytes. General shadows do not use text contrast.
-- Upright rectangular shadows use integrated Gaussian weights; rounded ones
-  subtract the missing corners by quadrature. General shadows and layer
-  filters use a separable Gaussian below sigma 2 and three running boxes
-  above. For large RGBA layers with both sigmas at least 24, average
+- Upright rectangular shadows use integrated Gaussian weights. Rounded ones
+  subtract the missing corners by quadrature. For larger corners the
+  rasterizer packs the same weights in scan order and evaluates eight
+  columns at once. Small spans and tails use scalar interpolation.
+  General shadows and layer filters use a separable Gaussian below sigma 2
+  and three running boxes above. For large RGBA layers with both sigmas
+  at least 24, average
   premultiplied samples first and interpolate the result. The grid retains
   at least twelve samples per sigma, with a transparent partial edge tile.
   Blur support is bounded to 2,048 pixels per side. Oversized surfaces
@@ -46,9 +49,17 @@ blood test pkg/raster --release --slowest 3
 blood test pkg/paint
 blood build raster.probe.main -o /tmp/probe
 /tmp/probe --bench
+/tmp/probe --bench-shadows
 node tests/raster/compare.mjs /tmp/probe
 python3 tests/raster/gamma.py  # optional; requires fontTools, Chrome and Node
 ```
+
+`--bench-shadows` measures only the shadow pass for twelve 420 × 260 cards
+on a 1920 × 1080 canvas. It reports nanoseconds per grid averaged over three
+draws and a pixel sum after the last draw. The rounded and oval cases use
+a 50 px CSS blur. The narrow case uses a 16 px CSS blur. For a comparison
+with an older revision, copy the two probe files into that checkout before
+building. Alternate both binaries on the same machine and compare the sums.
 
 The Chrome runner uses 40 seeded scenes per category, software Canvas 2D and
 160 by 160 images. The error for one pixel is the greatest absolute difference

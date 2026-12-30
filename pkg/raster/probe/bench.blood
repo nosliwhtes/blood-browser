@@ -37,3 +37,28 @@ priv fn bench() needs { std.sys.Host } {
     for i in 0..200000 { c.draw_mask(m, (i % 150).to_i32() * 12, 16 + (i / 150 % 60).to_i32() * 16, base.BLACK) }
     report("draw A mask", count, 200000, t, c.pixels().px[0].to_u64())
 }
+
+/// Timings for the isolated shadow pass in a grid of cards (CSS blur = 2 sigma).
+priv fn card_shadows() needs { std.sys.Host } {
+    for (label, rw, rh, sigma) in [("rounded cards", 20.0f32, 20.0f32, 25.0f32), ("oval cards", 210.0, 130.0, 25.0), ("narrow blur", 20.0, 20.0, 8.0)] {
+        let canvas = raster.Canvas.new(1920, 1080)
+        let rad = base.Size { w: rw, h: rh }
+        let shape = raster.Radii { tl: rad, tr: rad, bl: rad, br: rad }
+        let paths: Vec<raster.Path> = []
+        for j in 0..3 {
+            for i in 0..4 {
+                let path = raster.Path.new()
+                path.round_rect(base.Rect { x: 60.0 + i.to_f32() * 460.0, y: 80.0 + j.to_f32() * 300.0, w: 420.0, h: 260.0 }, shape)
+                paths.push(move path)
+            }
+        }
+        let start = std.sys.Clock.now()
+        for _ in 0..3 {
+            for path in paths { canvas.shadow(path, sigma, base.Color { a: 119, ..base.BLACK }) }
+        }
+        let elapsed = std.sys.Clock.now() - start
+        let check: u64 = 0
+        for a in canvas.pixels().px { check += a.to_u64() }
+        std.sys.Stdio.eprintln("$label: ${elapsed / 3} ns/grid, check $check")
+    }
+}
